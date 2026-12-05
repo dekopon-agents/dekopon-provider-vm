@@ -167,6 +167,7 @@ pub async fn broker(
             c.id,
             ConstraintSet {
                 route: CapabilityRoute::Generic,
+                egress_profile: None,
                 provider: "vm".parse().unwrap(),
                 effect: c.effect,
                 risk: c.risk,
