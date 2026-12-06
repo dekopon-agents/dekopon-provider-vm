@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-06
+
+- Add commands to list and close VM sessions from ssh.
+- Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime; build releases with wasm-tools 1.264.0.
+
 ## 0.7.2 — 2026-11-20
 
 - The README uses deployment-neutral wording instead of naming a private deployment.
