@@ -152,6 +152,15 @@ async fn cedar_denies_before_http_and_permitted_job_get_injects_exactly_one_bear
 
 #[tokio::test(flavor = "multi_thread")]
 async fn component_attaches_complete_mp4_without_a_send_grant() {
+    component_attaches("clip.mp4", "video/mp4").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn component_attaches_complete_gif_without_a_send_grant() {
+    component_attaches("loop.gif", "image/gif").await;
+}
+
+async fn component_attaches(name: &str, content_type: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = listener.local_addr().unwrap().to_string();
     let bytes: Vec<u8> = (0..150_000).map(|i| (i % 251) as u8).collect();
@@ -175,8 +184,8 @@ async fn component_attaches_complete_mp4_without_a_send_grant() {
     let broker = broker(&authority, false, Some(root.path())).await;
     let (assets, mut stdout) = streams();
     let mut call = request(
-        "mp4",
-        json!({"profile":"travel","name":"default","path":"clip.mp4"}),
+        "attach",
+        json!({"profile":"travel","name":"default","path":name}),
         Some(dekopon_core::SecretUseProposal::HttpBearer {
             secret: SECRET.parse().unwrap(),
         }),
@@ -196,12 +205,12 @@ async fn component_attaches_complete_mp4_without_a_send_grant() {
     stdout.read_to_end(&mut output).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&output).unwrap(),
-        json!({"path":"clip.mp4","bytes":expected.len(),"sha256":digest,"binary":true,"attached":true})
+        json!({"path":name,"bytes":expected.len(),"sha256":digest,"binary":true,"attached":true})
     );
     assert_eq!(result.assets.attached.len(), 1);
     assert!(result.assets.sent.is_empty());
     let attached = &result.assets.attached[0];
-    assert_eq!(attached.content_type, "video/mp4");
+    assert_eq!(attached.content_type, content_type);
     assert_eq!(attached.bytes, expected.len() as u64);
     assert_eq!(attached.sha256, digest);
     let mut actual = vec![0; expected.len()];
@@ -215,13 +224,10 @@ async fn component_attaches_complete_mp4_without_a_send_grant() {
     assert_eq!(actual, expected);
     let paths = server.join().unwrap();
     assert_eq!(paths.len(), 2);
+    let artifact = format!("/runner/api/v1/sessions/session-1/artifacts/{name}");
     for (wire, method, path) in [
         (&paths[0], "POST", "/runner/api/v1/sessions"),
-        (
-            &paths[1],
-            "GET",
-            "/runner/api/v1/sessions/session-1/artifacts/clip.mp4",
-        ),
+        (&paths[1], "GET", artifact.as_str()),
     ] {
         assert_eq!(
             wire.lines().next(),

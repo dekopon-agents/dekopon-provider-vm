@@ -26,11 +26,12 @@ const DEFAULT_BASE: &str = "https://vm-runner.vm-runner.svc.cluster.local:8443";
 const TEXT_LIMIT: usize = 65_536;
 const CHUNK: usize = 65_536;
 const ASSET_LIMIT: u64 = 8 * 1024 * 1024;
-const ATTACH_TYPES: [(&str, &str); 4] = [
+const ATTACH_TYPES: [(&str, &str); 5] = [
     (".mp4", "video/mp4"),
     (".png", "image/png"),
     (".jpg", "image/jpeg"),
     (".jpeg", "image/jpeg"),
+    (".gif", "image/gif"),
 ];
 
 /// Broker-authorized VM provider.
