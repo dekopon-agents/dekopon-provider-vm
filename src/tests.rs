@@ -560,6 +560,62 @@ fn image_and_mp4_artifacts_attach_full_bytes_in_64k_reads() {
     }
 }
 
+// 1x1, two frames of 100 ms, looping forever.
+const ANIMATED_GIF: &[u8] = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\
+    \x21\xff\x0bNETSCAPE2.0\x03\x01\0\0\0\
+    \x21\xf9\x04\0\x0a\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\
+    \x21\xf9\x04\0\x0a\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0\
+    \x3b";
+
+#[test]
+fn an_animated_gif_attaches_as_image_gif_with_its_bytes_unchanged() {
+    for path in ["loop.gif", "Loop.GIF"] {
+        let (result, log) = read_artifact(
+            path,
+            image(200, Some(ANIMATED_GIF.len() as u64), ANIMATED_GIF.to_vec()),
+            response(500, json!(null)),
+        );
+        assert_eq!(result.unwrap()["attached"], true);
+        assert_eq!(
+            log.borrow().attached,
+            [("image/gif".to_owned(), ANIMATED_GIF.to_vec())]
+        );
+    }
+}
+
+#[test]
+fn truncated_or_corrupt_gifs_attach_nothing() {
+    let size = ANIMATED_GIF.len();
+    let truncated = image(200, Some(size as u64), ANIMATED_GIF[..size - 1].to_vec());
+    let mut corrupt = image(200, Some(size as u64), ANIMATED_GIF.to_vec());
+    corrupt.as_mut().unwrap().2[size - 1] ^= 1;
+    for (artifact, code) in [
+        (truncated, "artifact-length-mismatch"),
+        (corrupt, "artifact-hash-mismatch"),
+        (
+            image(200, Some(ASSET_LIMIT + 1), ANIMATED_GIF.to_vec()),
+            "asset-too-large",
+        ),
+    ] {
+        let (result, log) = read_artifact("loop.gif", artifact, response(500, json!(null)));
+        assert_eq!(result.unwrap_err().code().as_str(), code);
+        assert!(log.borrow().attached.is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn help_readme_and_skill_name_every_ending_that_attaches() {
+    for (name, text) in [
+        ("help", command::HELP),
+        ("README", include_str!("../README.md")),
+        ("skill", include_str!("../skills/vm/SKILL.md")),
+    ] {
+        for (extension, _) in ATTACH_TYPES {
+            assert!(text.contains(extension), "{name} omits {extension}");
+        }
+    }
+}
+
 #[test]
 fn failed_mp4_reads_attach_nothing_and_release_the_writer_and_body() {
     let limit = 8 * 1024 * 1024;

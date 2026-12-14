@@ -30,7 +30,7 @@ help renders stdout at exit 0. Options take separate values, at most once.
 |---|---|---|
 | `vm.exec` | ExternalWrite / High | create-or-get session, then exec |
 | `vm.job.get` | ReadOnly / Low | get job |
-| `vm.artifact.read` | ExternalWrite / Low | create-or-get session, then list/read; `.png`/`.jpg`/`.jpeg`/`.mp4` reads attach |
+| `vm.artifact.read` | ExternalWrite / Low | create-or-get session, then list/read; `.png`/`.jpg`/`.jpeg`/`.gif`/`.mp4` reads attach |
 | `vm.session.list` | ReadOnly / Low | list sessions |
 | `vm.session.close` | ExternalWrite / Low | list sessions, then delete the named session by ID |
 
@@ -66,9 +66,9 @@ for example `ssh --secret DRN PROFILE -- cp 'dir/a b.png' /artifacts/shot.png`.
 Listing still shows every path. Reads request bytes 0–65536: complete
 UTF-8 text up to 64 KiB returns as a JSON string; otherwise output is
 `{path,bytes,sha256,binary:true}`, without file contents. `bytes` is the complete size
-from Content-Range, not the prefix length. A name ending `.png`, `.jpg`, `.jpeg` or `.mp4`
+from Content-Range, not the prefix length. A name ending `.png`, `.jpg`, `.jpeg`, `.gif` or `.mp4`
 (any case) instead streams the full GET into a chat asset typed from the extension
-(`.mp4` is `video/mp4`), copied 64 KiB at a time, and attaches it only when the
+(`.gif` is `image/gif`, `.mp4` is `video/mp4`), copied 64 KiB at a time, and attaches it only when the
 bytes copied equal Content-Length, their SHA-256 matches the response header,
 and they stay within the 8 MiB asset cap; output is the same metadata with
 `attached:true`. Attach does not send the asset to chat; that needs a separate send.
