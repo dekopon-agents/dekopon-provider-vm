@@ -143,7 +143,7 @@ async fn session_list_close_and_exec_use_the_agents_default_through_the_built_co
         };
         assert_eq!(capability.as_str(), expected_capability);
         assert_eq!(secret_use, None);
-        let (assets, mut stdout) = streams();
+        let (assets, mut stdout, _) = streams();
         let result = broker
             .invoke(
                 &context,
@@ -200,4 +200,93 @@ async fn session_list_close_and_exec_use_the_agents_default_through_the_built_co
                 .any(|line| line == format!("host: {authority}"))
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_sends_one_delete_for_the_job_and_never_closes_the_session() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    let prefix = "/runner/api";
+    let answers = [
+        (
+            "200 OK",
+            r#"{"state":"cancelled"}"#,
+            Some(json!({"state":"cancelled"})),
+        ),
+        ("404 Not Found", r#"{"error":"unknown_job"}"#, None),
+        ("502 Bad Gateway", r#"{"error":"cancel_unsupported"}"#, None),
+    ];
+    let server = serve(
+        listener,
+        answers
+            .iter()
+            .map(|(status, body, _)| {
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .into_bytes()
+            })
+            .collect(),
+    );
+    let broker = broker(&authority, prefix, false, None, true).await;
+    let context = context();
+    let words: Vec<String> = ["--cancel", "job-7"].map(str::to_owned).into();
+    for (index, (_, _, expected)) in answers.into_iter().enumerate() {
+        let CommandRunOutcome::Proposed {
+            capability,
+            input,
+            secret_use,
+        } = broker
+            .run_command(&context, None, None, "ssh", &words, false)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a cancel proposal");
+        };
+        assert_eq!(capability.as_str(), "vm.job.cancel");
+        assert_eq!(input, json!({"jobId":"job-7"}));
+        let (assets, mut stdout, _) = streams();
+        let result = broker
+            .invoke(
+                &context,
+                None,
+                None,
+                InvocationRequest {
+                    id: format!("cancel-{index}").parse().unwrap(),
+                    capability,
+                    input,
+                    secret_use,
+                    trace_parent: TraceParent::new([7; 16], [3; 8], 1).unwrap(),
+                },
+                assets,
+            )
+            .await
+            .unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).unwrap();
+        match expected {
+            Some(expected) => {
+                assert_eq!(
+                    result.result.outcome,
+                    InvocationOutcome::Succeeded,
+                    "{:?}",
+                    result.result.error
+                );
+                assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), expected);
+            }
+            None => {
+                assert_ne!(result.result.outcome, InvocationOutcome::Succeeded);
+                assert!(output.is_empty());
+            }
+        }
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|head| head.lines().next().unwrap())
+            .collect::<Vec<_>>(),
+        vec![format!("DELETE {prefix}/v1/jobs/job-7 HTTP/1.1"); 3]
+    );
 }

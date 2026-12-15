@@ -1,11 +1,12 @@
 # dekopon-provider-vm
 
-Dekopon 0.22+ Wasm provider for vm-runner Firecracker jails. `ssh` is a command word,
+Dekopon 0.123+ Wasm provider for vm-runner Firecracker jails. `ssh` is a command word,
 not an SSH transport. The broker owns HTTP, credentials and authorization.
 
 ```text
 ssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...
 ssh --job JOBID [--wait SECONDS] [--secret DRN]
+ssh --cancel JOBID [--secret DRN]
 ssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]
 ssh --list [--secret DRN]
 ssh --close [--session NAME] [--secret DRN]
@@ -30,6 +31,7 @@ help renders stdout at exit 0. Options take separate values, at most once.
 |---|---|---|
 | `vm.exec` | ExternalWrite / High | create-or-get session, then exec |
 | `vm.job.get` | ReadOnly / Low | get job |
+| `vm.job.cancel` | ExternalWrite / Low | delete job |
 | `vm.artifact.read` | ExternalWrite / Low | create-or-get session, then list/read; `.png`/`.jpg`/`.jpeg`/`.gif`/`.mp4` reads attach |
 | `vm.session.list` | ReadOnly / Low | list sessions |
 | `vm.session.close` | ExternalWrite / Low | list sessions, then delete the named session by ID |
@@ -58,6 +60,21 @@ dependency, not ambient authority.
 
 Exec/job JSON passes through, including `not_executed` on documented 400/413/502
 responses and `unknown` + `jobId` on 202. Poll explicitly; nothing retries.
+
+`ssh --cancel JOBID` ends one running job with a single `DELETE /v1/jobs/{jobId}` and
+takes `{jobId}`. The session, its files and its open browser stay for the next command;
+only `--close` removes them. vm-runner's answer passes through: `cancelled` ended the
+job, and `finished` means it had already ended and its result is still readable with
+`--job`. A 404 is `vm-unknown-job` (no job has that ID). A 502 is
+`vm-cancel-unsupported`: this VM's guest cannot end commands yet, so the command runs on.
+Grant `vm.job.cancel` and the `DELETE` method on its own; it does not come with `vm.exec`.
+
+When an exec hands back `unknown` + `jobId`, the provider declares that job to Dekopon's
+Stop (`dekopon:stop/work`) as work `vm.job.cancel` ends with `{jobId}`. A job read that
+finds `executed` or `not_executed` declares it ended. When the person who started the
+command presses Stop, Dekopon calls `vm.job.cancel` for each job still declared, under
+that person's grants, so the files and browser stay. A broker older than 0.123 cannot
+load this provider.
 The response is JSON on stdout, with fixed failures on stderr; vm-runner caps each embedded stream at 64 KiB. Artifact reads accept
 only flat names matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, sent literally:
 the broker refuses `%` in credentialed paths. Other names render

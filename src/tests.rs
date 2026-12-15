@@ -39,6 +39,7 @@ fn manifest_preserves_identity_effects_and_closed_schemas() {
         [
             ("vm.exec", EffectKind::ExternalWrite, RiskLevel::High),
             ("vm.job.get", EffectKind::ReadOnly, RiskLevel::Low),
+            ("vm.job.cancel", EffectKind::ExternalWrite, RiskLevel::Low),
             (
                 "vm.artifact.read",
                 EffectKind::ExternalWrite,
@@ -248,8 +249,16 @@ fn native_invoke_reads_pipe_only_after_proposal_and_requires_valid_settings() {
     struct Host {
         settings: Option<String>,
         calls: Arc<Mutex<Vec<Request>>>,
+        declared: Arc<Mutex<Vec<(WorkPhase, String, Value)>>>,
     }
     impl Port for Host {
+        fn declare_work(&mut self, phase: WorkPhase, capability: &str, input: &str) {
+            self.declared.lock().unwrap().push((
+                phase,
+                capability.into(),
+                serde_json::from_str(input).unwrap(),
+            ));
+        }
         fn now_unix_millis(&mut self) -> u64 {
             0
         }
@@ -296,10 +305,12 @@ fn native_invoke_reads_pipe_only_after_proposal_and_requires_valid_settings() {
     ] {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let output = Arc::new(Mutex::new(Vec::new()));
+        let declared = Arc::new(Mutex::new(Vec::new()));
         let exit = with_port(
             Host {
                 settings,
                 calls: calls.clone(),
+                declared: declared.clone(),
             },
             || {
                 invoke_native::<Vm>(
@@ -324,8 +335,17 @@ fn native_invoke_reads_pipe_only_after_proposal_and_requires_valid_settings() {
                 serde_json::from_slice::<Value>(&output.lock().unwrap()).unwrap()["jobId"],
                 "job-1"
             );
+            assert_eq!(
+                *declared.lock().unwrap(),
+                [(
+                    WorkPhase::Started,
+                    "vm.job.cancel".into(),
+                    json!({"jobId":"job-1"})
+                )]
+            );
         } else {
             assert!(output.lock().unwrap().is_empty());
+            assert!(declared.lock().unwrap().is_empty());
         }
     }
     let argv = ["--secret", SECRET, "travel", "--", "cat"];
@@ -337,6 +357,7 @@ fn native_invoke_reads_pipe_only_after_proposal_and_requires_valid_settings() {
         Host {
             settings: Some(format!(r#"{{"baseUrl":"{DEFAULT_BASE}"}}"#)),
             calls: calls.clone(),
+            declared: Arc::default(),
         },
         || {
             invoke_native::<Vm>(
@@ -368,6 +389,7 @@ fn native_invoke_reads_pipe_only_after_proposal_and_requires_valid_settings() {
         Host {
             settings: Some(format!(r#"{{"baseUrl":"{DEFAULT_BASE}"}}"#)),
             calls: calls.clone(),
+            declared: Arc::default(),
         },
         || {
             invoke_native::<Vm>(
@@ -765,7 +787,7 @@ fn model_origin_controls_are_absent_and_rejected() {
                 "vm.exec" => {
                     json!({"profile":"test","name":"default","argv":["pwd"],"deadlineMs":25000})
                 }
-                "vm.job.get" => json!({"jobId":"job-1"}),
+                "vm.job.get" | "vm.job.cancel" => json!({"jobId":"job-1"}),
                 "vm.artifact.read" => json!({"profile":"test","name":"default","path":"shot.png"}),
                 "vm.session.list" => json!({}),
                 "vm.session.close" => json!({"name":"default"}),
@@ -1194,4 +1216,137 @@ fn counted_session_quota_preserves_the_error_code_and_formats_only_counts() {
         assert_eq!(error.code().as_str(), "vm-quota");
         assert_eq!(error.to_string(), message);
     }
+}
+
+#[test]
+fn a_cancel_proposes_only_the_job_and_refuses_every_other_option() {
+    assert_eq!(
+        proposal(&["--cancel", "job-1", "--secret", SECRET], false),
+        ("vm.job.cancel".into(), json!({"jobId":"job-1"}))
+    );
+    for argv in [
+        &["--cancel"][..],
+        &["--cancel", "../job"],
+        &["--cancel", "job-1", "--wait", "5"],
+        &["--cancel", "job-1", "--session", "default"],
+        &["--cancel", "job-1", "--timeout", "5"],
+        &["--cancel", "job-1", "travel"],
+        &["--cancel", "job-1", "--", "pwd"],
+        &["--cancel", "job-1", "--job", "job-2"],
+        &["--cancel", "job-1", "--close"],
+        &["--cancel", "job-1", "--cancel", "job-2"],
+    ] {
+        let CommandRunOutcome::Failed { error } = command(argv, false) else {
+            panic!("expected usage for {argv:?}");
+        };
+        assert_eq!(error.code, Code::USAGE.as_str());
+    }
+}
+
+#[test]
+fn a_cancel_sends_one_delete_and_reads_each_answer_plainly() {
+    let base = Base::from_static(DEFAULT_BASE);
+    for (status, body, expected) in [
+        (
+            200,
+            json!({"state":"cancelled"}),
+            Ok(json!({"state":"cancelled"})),
+        ),
+        (
+            200,
+            json!({"state":"finished"}),
+            Ok(json!({"state":"finished"})),
+        ),
+        (404, json!({"error":"unknown_job"}), Err("vm-unknown-job")),
+        (502, json!({}), Err("vm-cancel-unsupported")),
+        (401, json!({}), Err("vm-unauthorized")),
+        (409, json!({}), Err("vm-conflict")),
+    ] {
+        let mut calls = Vec::new();
+        let result = invoke_with("vm.job.cancel", json!({"jobId":"job-7"}), &base, |r| {
+            calls.push(r);
+            Ok(response(status, body.clone()))
+        });
+        assert_eq!(
+            result.as_ref().map_err(|e| e.code().as_str()),
+            expected.as_ref().map_err(|e| *e)
+        );
+        assert_eq!(calls.len(), 1, "{status}");
+        assert_eq!(calls[0].method, "DELETE");
+        assert_eq!(calls[0].uri, format!("{DEFAULT_BASE}/v1/jobs/job-7"));
+        assert!(calls[0].body.is_empty());
+    }
+    let error = |status| {
+        invoke_with("vm.job.cancel", json!({"jobId":"job-7"}), &base, |_| {
+            Ok(response(status, json!({})))
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    assert!(error(404).contains("no job has that ID"));
+    assert!(error(502).contains("the command runs on"));
+    for input in [
+        json!({}),
+        json!({"jobId":""}),
+        json!({"jobId":"../job"}),
+        json!({"jobId":"job-7","name":"default"}),
+    ] {
+        let mut calls = 0;
+        let refused = invoke_with("vm.job.cancel", input, &base, |_| {
+            calls += 1;
+            Ok(response(200, json!({"state":"cancelled"})))
+        });
+        assert_eq!(refused.unwrap_err().code().as_str(), "invalid-input");
+        assert_eq!(calls, 0);
+    }
+}
+
+#[test]
+fn only_an_unknown_exec_with_a_job_id_is_left_running_and_only_a_terminal_read_is_finished() {
+    assert_eq!(
+        running_job(&json!({"outcome":"unknown","jobId":"job-1"})).as_deref(),
+        Some("job-1")
+    );
+    for answer in [
+        json!({"outcome":"unknown"}),
+        json!({"outcome":"unknown","jobId":"../job"}),
+        json!({"outcome":"unknown","jobId":7}),
+        json!({"outcome":"executed","jobId":"job-1","exitCode":0}),
+        json!({"outcome":"not_executed","jobId":"job-1"}),
+    ] {
+        assert_eq!(running_job(&answer), None, "{answer}");
+    }
+    assert!(finished(&json!({"outcome":"executed","exitCode":0})));
+    assert!(finished(
+        &json!({"outcome":"not_executed","reason":"unknown"})
+    ));
+    for answer in [
+        json!({"state":"running"}),
+        json!({"outcome":"unknown","jobId":"job-1"}),
+        json!({}),
+    ] {
+        assert!(!finished(&answer), "{answer}");
+    }
+}
+
+#[test]
+fn help_readme_skill_and_policies_say_how_to_cancel_and_that_the_files_stay() {
+    for (name, text) in [
+        ("help", command::HELP),
+        ("README", include_str!("../README.md")),
+        ("skill", include_str!("../skills/vm/SKILL.md")),
+    ] {
+        for needle in [
+            "--cancel",
+            "cancelled",
+            "finished",
+            "vm-unknown-job",
+            "vm-cancel-unsupported",
+            "files",
+        ] {
+            assert!(text.contains(needle), "{name} omits {needle}");
+        }
+    }
+    assert!(command::USAGE.contains("ssh --cancel JOBID"));
+    assert!(include_str!("../examples/policies.cedar").contains("vm.job.cancel"));
 }

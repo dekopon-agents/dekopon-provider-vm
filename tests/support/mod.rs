@@ -1,12 +1,12 @@
 use async_trait::async_trait;
 use dekopon_broker::{
     AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
-    DefaultSecretSink, DefaultSecretUse, IdentityDirectory, InMemoryAuditLog, PolicyEngine,
-    PolicyWorld, SecretCatalog, SecretMaterial, SecretResolutionError, SecretResolver,
-    SecretUseBinding,
+    DefaultSecretSink, DefaultSecretUse, IdentityDirectory, PolicyEngine, PolicyWorld,
+    SecretCatalog, SecretMaterial, SecretResolutionError, SecretResolver, SecretUseBinding,
 };
 use dekopon_broker_host::{
-    BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, asset::AssetInputs,
+    BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, LeftWork, UpcallRequest,
+    asset::AssetInputs,
 };
 use dekopon_broker_protocol::Streams;
 use dekopon_capability::{AssetConstraints, ExecutionConstraints, HttpConstraints, HttpPathRule};
@@ -49,17 +49,39 @@ pub fn context() -> AuthenticatedContext {
     )
     .unwrap()
 }
-pub fn streams() -> (AssetInputs, UnixStream) {
+/// One invocation's stdout and its gateway conversation, which takes each Stop declaration
+/// and hands them all back once the invocation ends.
+pub fn streams() -> (
+    AssetInputs,
+    UnixStream,
+    tokio::task::JoinHandle<Vec<LeftWork>>,
+) {
     let (stdout, peer) = UnixStream::pair().unwrap();
+    let (upcalls, mut requests) = tokio::sync::mpsc::channel(1);
+    let conversation = tokio::spawn(async move {
+        let mut declared = Vec::new();
+        while let Some(request) = requests.recv().await {
+            match request {
+                UpcallRequest::LeftWork { work, delivered } => {
+                    declared.push(work);
+                    delivered.send(()).unwrap();
+                }
+                UpcallRequest::Script(script) => panic!("no child script: {}", script.script),
+            }
+        }
+        declared
+    });
     (
         AssetInputs {
             streams: Some(Streams {
                 stdin: None,
                 stdout: OwnedFd::from(stdout),
             }),
+            upcalls: Some(upcalls),
             ..AssetInputs::default()
         },
         peer,
+        conversation,
     )
 }
 pub async fn broker(
@@ -68,7 +90,7 @@ pub async fn broker(
     deny: bool,
     asset_root: Option<&std::path::Path>,
     agent_default: bool,
-) -> Broker<InMemoryAuditLog> {
+) -> Broker {
     const DEFAULT_SECRET: &str = "drn:secret:vm/fallback-token";
     let secret_drns: Vec<SecretDrn> = std::iter::once(SECRET)
         .chain(agent_default.then_some(DEFAULT_SECRET))
@@ -121,9 +143,13 @@ pub async fn broker(
     let methods = |id: &str| match id {
         "vm.session.list" => vec!["GET".into()],
         "vm.session.close" => vec!["GET".into(), "DELETE".into()],
+        "vm.job.cancel" => vec!["DELETE".into()],
         _ => vec!["GET".into(), "POST".into()],
     };
-    let request_limit = |id: &str| if id == "vm.session.list" { 1 } else { 2 };
+    let request_limit = |id: &str| match id {
+        "vm.session.list" | "vm.job.cancel" => 1,
+        _ => 2,
+    };
     let bindings = capabilities
         .iter()
         .flat_map(|capability| {
@@ -135,6 +161,9 @@ pub async fn broker(
                     }],
                     "vm.session.close" => vec![HttpPathRule::SegmentPrefix {
                         path: format!("{prefix}/v1/sessions"),
+                    }],
+                    "vm.job.cancel" => vec![HttpPathRule::SegmentPrefix {
+                        path: format!("{prefix}/v1/jobs"),
                     }],
                     _ => ["/v1/sessions", "/v1/jobs"]
                         .into_iter()
@@ -213,7 +242,6 @@ pub async fn broker(
         PolicyEngine::new(&policy, &world).unwrap(),
         catalog,
         IdentityDirectory::empty(),
-        Arc::new(InMemoryAuditLog::new(32).unwrap()),
         BrokerLimits::default(),
     )
     .unwrap()

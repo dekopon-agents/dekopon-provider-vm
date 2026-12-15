@@ -5,6 +5,13 @@ permit(
     resource == Dekopon::Provider::"vm"
 ) when { context has agent && context.agent == "example-agent" };
 
+@id("example-vm-job-cancel")
+permit(
+    principal == Dekopon::Principal::"example-caller",
+    action == Dekopon::Action::"vm.job.cancel",
+    resource == Dekopon::Provider::"vm"
+) when { context has agent && context.agent == "example-agent" };
+
 @id("example-vm-session-list")
 permit(
     principal == Dekopon::Principal::"example-caller",
@@ -26,5 +33,5 @@ permit(
     resource == Dekopon::Secret::"drn:secret:vm/token"
 ) when {
     context.provider == "vm" && context.sink == "httpBearer"
-    && ["vm.exec", "vm.job.get", "vm.artifact.read", "vm.session.list", "vm.session.close"].contains(context.capability)
+    && ["vm.exec", "vm.job.get", "vm.job.cancel", "vm.artifact.read", "vm.session.list", "vm.session.close"].contains(context.capability)
 };

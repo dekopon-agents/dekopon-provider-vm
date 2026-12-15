@@ -36,6 +36,12 @@ capabilities:
           http:
             allowedMethods: [GET]
             maxRequests: 1
+      vm.job.cancel:
+        constraints:
+          timeoutMs: 30000
+          http:
+            allowedMethods: [DELETE]
+            maxRequests: 1
       vm.artifact.read:
         constraints:
           asset:
@@ -91,6 +97,16 @@ capabilities:
 #         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
 #         # GET /v1/jobs/{id} only.
 #         allowedMethods: [GET]
+#         allowedPaths:
+#           - {match: segmentPrefix, path: /v1/jobs}
+#         allowQuery: false
+#         maxInjections: 1
+#       - id: vm-job-cancel-token
+#         capabilities: [vm.job.cancel]
+#         sink: httpBearer
+#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
+#         # DELETE /v1/jobs/{id} only; the session and its files stay.
+#         allowedMethods: [DELETE]
 #         allowedPaths:
 #           - {match: segmentPrefix, path: /v1/jobs}
 #         allowQuery: false
