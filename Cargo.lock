@@ -817,9 +817,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96d8567d878c0874841552f99fecd9d25883575944270a4276aec0128ae64518"
+checksum = "42af0b7cb9bb2d56b446e9b6c73170417aa3dbe9c21bf0045c5ba2666b63da63"
 dependencies = [
  "async-trait",
  "dekopon-broker-host",
@@ -830,7 +830,6 @@ dependencies = [
  "dekopon-storage-host",
  "dekopon-telemetry",
  "getrandom 0.4.3",
- "parking_lot",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -842,9 +841,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker-host"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d8a0e19d6b1791906ddca2a32f4be7870a9df5afc39d1e3159cb5b732cf3684"
+checksum = "03f044b900da6bc5850f5765ef56783d2dcdff7a78bc6feca6c22b34522d8904"
 dependencies = [
  "dekopon-broker-protocol",
  "dekopon-capability",
@@ -853,7 +852,7 @@ dependencies = [
  "dekopon-provider-sdk",
  "dekopon-storage-host",
  "getrandom 0.4.3",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rustix",
  "serde",
  "serde_json",
@@ -868,9 +867,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker-protocol"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75d65bfeb39c10adb4eac264cc7cd02d3a4a0d6509899c1ce73197cc2a69cefb"
+checksum = "051771c10c44f2359659b8732a9318a0cdaae141d9c3ae7055d1a6d4cd9d6ad2"
 dependencies = [
  "base64 0.23.1",
  "dekopon-capability",
@@ -888,9 +887,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-capability"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0344eef988b08f327ff580ddea9eb639ccdbfe5d8b1716548008c305369dcbc7"
+checksum = "fe6d03dd31a02f8d6044d70aebda7441c4f2f6ea7e91dca299f6264ee00ab3f4"
 dependencies = [
  "dekopon-core",
  "serde",
@@ -900,12 +899,13 @@ dependencies = [
 
 [[package]]
 name = "dekopon-core"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f683a137f39b93529561ce95b3220899ac399062c87f58eb6595eabc451e36c"
+checksum = "6cf6ed6f5511308fca0e97c32b17dc1d41de13a0ec13adb3f1e47041814c5cd0"
 dependencies = [
  "base64 0.23.1",
  "libc",
+ "parking_lot 0.13.0",
  "rustix",
  "serde",
  "serde_json",
@@ -913,13 +913,14 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "dekopon-http-host"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "536e7f06812f4663a533983dfa109858c86018130a55e718cbace7bd11b4df83"
+checksum = "2e65e35c3c8793e54a3c89bcb9b3a103cb2caf5968d689f2d0e03c9f637470b9"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -930,7 +931,8 @@ dependencies = [
  "flate2",
  "http",
  "http-body",
- "parking_lot",
+ "hyper",
+ "parking_lot 0.13.0",
  "percent-encoding",
  "reqwest",
  "serde",
@@ -944,9 +946,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-policy"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2e2eff71cebee8f6d8d7e0a927c151fada7e2fde92972edfc57c3910bb82214"
+checksum = "e2c18f9d210d97b888565a08131df8b15b192ee0fd65378a9d0b0116e8c4cf8d"
 dependencies = [
  "cedar-policy",
  "dekopon-capability",
@@ -960,9 +962,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-provider-sdk"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d833c99beb96ace1a80520d68b135e2dee5d2d92a9c9f3283cbffb48d763b367"
+checksum = "f55d36a8d6fd5a4e8c050e91d6517d8837082ce13dee0cc53787b4c340b0c628"
 dependencies = [
  "clap",
  "dekopon-capability",
@@ -976,9 +978,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-provider-sdk-testkit"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f634ce7bd46a28e498798ee6f80ba749fbc0a7f79af6884947f8a95f0116ec3d"
+checksum = "99898590949cfdf515fca4bd9a245cb94bdd4bb7cf2d4e89636279222e5f5a9b"
 dependencies = [
  "axum",
  "dekopon-broker-host",
@@ -989,7 +991,7 @@ dependencies = [
  "dekopon-provider-sdk",
  "hyper",
  "hyper-util",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rcgen",
  "rustls",
  "serde_json",
@@ -1002,14 +1004,14 @@ dependencies = [
 
 [[package]]
 name = "dekopon-storage-host"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4571f0fb4807a8799047286fb160e5e75bb3e64c1e9f02dadb288d52756e6e54"
+checksum = "f851ca59324730daa945b1238d2648e112a4147d951d6b1ab7f4bec8d94878ce"
 dependencies = [
  "dekopon-capability",
  "dekopon-core",
  "getrandom 0.4.3",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rustix",
  "serde",
  "serde_json",
@@ -1020,12 +1022,12 @@ dependencies = [
 
 [[package]]
 name = "dekopon-telemetry"
-version = "0.106.0"
+version = "0.124.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbfb8ac73111ea22b3615279df66addd77547f22d90632832bfa8da02ceea487"
+checksum = "3298e45a7c05b82e365952c00f56eafd496a2b0e1351d0eaaafceca169cd58b3"
 dependencies = [
  "opentelemetry",
- "parking_lot",
+ "parking_lot 0.13.0",
  "serde_json",
  "tracing",
  "tracing-opentelemetry",
@@ -1870,9 +1872,9 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libm"
@@ -1915,6 +1917,15 @@ name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -2173,8 +2184,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -2185,7 +2206,19 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall",
+ "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link",
 ]
@@ -2484,6 +2517,15 @@ name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
 ]
@@ -3008,7 +3050,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f"
 dependencies = [
  "new_debug_unreachable",
- "parking_lot",
+ "parking_lot 0.12.5",
  "phf_shared",
  "precomputed-hash",
 ]

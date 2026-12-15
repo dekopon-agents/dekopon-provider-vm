@@ -4,8 +4,8 @@ use dekopon_provider_sdk::asset::{self, AssetError, AssetErrorCode, Encoding};
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
     self, Assets, Capability, Code, Failure, Header, Http, HttpError, HttpErrorCode, Proposal,
-    Provider, Request, Response, Settings as ProviderSettings, Stdout, StreamedRequest, Usage,
-    method,
+    Provider, Request, Response, Settings as ProviderSettings, Stdout, Stop, StreamedRequest,
+    Usage, WorkPhase, method,
 };
 use dekopon_provider_sdk::{EffectKind, RiskLevel};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -40,6 +40,8 @@ pub struct Vm;
 pub struct Exec;
 /// Fetches a job's status.
 pub struct Job;
+/// Ends one running job; its session and files stay.
+pub struct Cancel;
 /// Lists or reads an artifact.
 pub struct Artifact;
 /// Lists the caller's sessions.
@@ -80,7 +82,7 @@ impl clap::FromArgMatches for VmArgs {
             }
             if matches!(
                 word.as_str(),
-                "--secret" | "--session" | "--timeout" | "--job" | "--wait"
+                "--secret" | "--session" | "--timeout" | "--job" | "--cancel" | "--wait"
             ) {
                 index += 2;
                 continue;
@@ -128,6 +130,10 @@ enum VmFailure {
         sessions_in_use: u64,
         max_sessions: u32,
     },
+    /// vm-runner has no job with that ID.
+    UnknownJob,
+    /// The VM's guest cannot end commands yet, so the command runs on.
+    CancelUnsupported,
 }
 
 impl fmt::Display for VmError {
@@ -148,6 +154,10 @@ impl fmt::Display for VmError {
                     "could not reach host: you're at {sessions_in_use} of {max_sessions} running {noun} allowed. close another session to use another host"
                 )
             }
+            VmFailure::UnknownJob => f.write_str("vm-unknown-job: no job has that ID"),
+            VmFailure::CancelUnsupported => f.write_str(
+                "vm-cancel-unsupported: this VM's guest cannot end commands yet; the command runs on",
+            ),
         }
     }
 }
@@ -156,6 +166,8 @@ impl Failure for VmError {
         Code::new(match self.0 {
             VmFailure::Fixed(code) => code,
             VmFailure::Quota { .. } => "vm-quota",
+            VmFailure::UnknownJob => "vm-unknown-job",
+            VmFailure::CancelUnsupported => "vm-cancel-unsupported",
         })
     }
 }
@@ -167,6 +179,7 @@ fn error(code: &'static str) -> VmError {
 enum Operation {
     Exec,
     Job,
+    Cancel,
     Artifact,
     List,
     Close,
@@ -177,6 +190,7 @@ impl Operation {
         match self {
             Self::Exec => "vm.exec",
             Self::Job => "vm.job.get",
+            Self::Cancel => "vm.job.cancel",
             Self::Artifact => "vm.artifact.read",
             Self::List => "vm.session.list",
             Self::Close => "vm.session.close",
@@ -187,6 +201,7 @@ impl Operation {
         match id {
             "vm.exec" | "exec" => Ok(Self::Exec),
             "vm.job.get" | "job.get" => Ok(Self::Job),
+            "vm.job.cancel" | "job.cancel" => Ok(Self::Cancel),
             "vm.artifact.read" | "artifact.read" => Ok(Self::Artifact),
             "vm.session.list" | "session.list" => Ok(Self::List),
             "vm.session.close" | "session.close" => Ok(Self::Close),
@@ -200,7 +215,7 @@ impl Provider for Vm {
     const COMMAND_WORDS: &'static [&'static str] = &["ssh"];
     const DESCRIPTION: &'static str = "Runs commands and reads results in vm-runner jails.";
     type Args = VmArgs;
-    type Capabilities = (Exec, Job, Artifact, SessionList, SessionClose);
+    type Capabilities = (Exec, Job, Cancel, Artifact, SessionList, SessionClose);
     fn propose(args: VmArgs, stdin_piped: bool) -> Result<Proposal<Self>, Usage> {
         command::propose(&args.words, stdin_piped)
     }
@@ -222,32 +237,77 @@ macro_rules! capability {
                 (http, settings): Self::Needs,
                 out: &mut Stdout,
             ) -> Result<(), VmError> {
-                run_with(
+                let result = run_with(
                     Operation::parse(Self::NAME)?,
-                    serde_json::to_value(input).map_err(|_| error("invalid-input"))?,
+                    &input,
                     &settings.into_inner().base_url,
                     |r| http.send(r),
-                    out,
-                )
+                )?;
+                write(out, &result)
             }
         }
     };
 }
+impl Capability for Exec {
+    type Provider = Vm;
+    const NAME: &'static str = "exec";
+    const DESCRIPTION: &'static str = "Run argv in a named jail session.";
+    const EFFECT: EffectKind = EffectKind::ExternalWrite;
+    const RISK: RiskLevel = RiskLevel::High;
+    type Input = ExecInput;
+    type Needs = (Http, Stop, ProviderSettings<Settings>);
+    type Error = VmError;
+    fn run(
+        input: Self::Input,
+        (http, stop, settings): Self::Needs,
+        out: &mut Stdout,
+    ) -> Result<(), VmError> {
+        let result = run_with(
+            Operation::Exec,
+            &input,
+            &settings.into_inner().base_url,
+            |r| http.send(r),
+        )?;
+        // A command still running when the call ends is left for Stop to cancel.
+        if let Some(job_id) = running_job(&result) {
+            declare(&stop, WorkPhase::Started, job_id)?;
+        }
+        write(out, &result)
+    }
+}
+impl Capability for Job {
+    type Provider = Vm;
+    const NAME: &'static str = "job.get";
+    const DESCRIPTION: &'static str = "Read an asynchronous job result.";
+    const EFFECT: EffectKind = EffectKind::ReadOnly;
+    const RISK: RiskLevel = RiskLevel::Low;
+    type Input = JobInput;
+    type Needs = (Http, Stop, ProviderSettings<Settings>);
+    type Error = VmError;
+    fn run(
+        input: Self::Input,
+        (http, stop, settings): Self::Needs,
+        out: &mut Stdout,
+    ) -> Result<(), VmError> {
+        let result = run_with(
+            Operation::Job,
+            &input,
+            &settings.into_inner().base_url,
+            |r| http.send(r),
+        )?;
+        if finished(&result) {
+            declare(&stop, WorkPhase::Ended, input.job_id)?;
+        }
+        write(out, &result)
+    }
+}
 capability!(
-    Exec,
-    "exec",
-    "Run argv in a named jail session.",
+    Cancel,
+    "job.cancel",
+    "End one running job; its session and files stay.",
     EffectKind::ExternalWrite,
-    RiskLevel::High,
-    ExecInput
-);
-capability!(
-    Job,
-    "job.get",
-    "Read an asynchronous job result.",
-    EffectKind::ReadOnly,
     RiskLevel::Low,
-    JobInput
+    CancelInput
 );
 impl Capability for Artifact {
     type Provider = Vm;
@@ -263,13 +323,13 @@ impl Capability for Artifact {
         (http, assets, settings): Self::Needs,
         out: &mut Stdout,
     ) -> Result<(), VmError> {
-        run_with(
+        let result = run_with(
             Operation::Artifact,
-            serde_json::to_value(input).map_err(|_| error("invalid-input"))?,
+            &input,
             &settings.into_inner().base_url,
             Host { http, assets },
-            out,
-        )
+        )?;
+        write(out, &result)
     }
 }
 
@@ -431,6 +491,14 @@ pub struct JobInput {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Closed job-cancel input; Stop's declarations carry the same object.
+pub struct CancelInput {
+    #[schemars(regex(pattern = "^[A-Za-z0-9-]{1,128}$"))]
+    pub(crate) job_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 /// Closed session-list input.
 pub struct ListInput {}
@@ -494,6 +562,7 @@ enum CloseCode {
 enum Input {
     Exec(ExecInput),
     Job(JobInput),
+    Cancel(CancelInput),
     Artifact(ArtifactInput),
     List,
     Close(CloseInput),
@@ -528,6 +597,13 @@ fn input(op: Operation, value: Value) -> Result<Input, VmError> {
                 return Err(invalid());
             }
             Ok(Input::Job(v))
+        }
+        Operation::Cancel => {
+            let v: CancelInput = serde_json::from_value(value).map_err(|_| invalid())?;
+            if !command::job_id(&v.job_id) {
+                return Err(invalid());
+            }
+            Ok(Input::Cancel(v))
         }
         Operation::Artifact => {
             let v: ArtifactInput = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -616,6 +692,20 @@ fn invoke_with<T: Transport>(
             )?;
             return json_response(response, &[200, 502]);
         }
+        Input::Cancel(job) => {
+            // One DELETE for the job; the session, its files and its browser stay.
+            let response = call(
+                method::DELETE,
+                &format!("/v1/jobs/{}", encode(&job.job_id)),
+                None,
+                None,
+            )?;
+            return match response.status {
+                404 => Err(VmError(VmFailure::UnknownJob)),
+                502 => Err(VmError(VmFailure::CancelUnsupported)),
+                _ => json_response(response, &[200, 202]),
+            };
+        }
         Input::Exec(v) => (&v.profile, &v.name),
         Input::Artifact(v) => (&v.profile, &v.name),
         Input::List => {
@@ -681,7 +771,7 @@ fn invoke_with<T: Transport>(
                 artifact(response, &path)
             }
         },
-        Input::Job(_) | Input::List | Input::Close(_) => {
+        Input::Job(_) | Input::Cancel(_) | Input::List | Input::Close(_) => {
             unreachable!("operation returned before session creation")
         }
     }
@@ -920,14 +1010,40 @@ fn map_http_error(failure: HttpError) -> VmError {
 
 fn run_with(
     op: Operation,
-    input: Value,
+    input: &impl Serialize,
     base: &Base,
     transport: impl Transport,
-    out: &mut Stdout,
-) -> Result<(), VmError> {
-    let result = invoke_with(op.id(), input, base, transport)?;
-    // One bounded vm-runner response; no returned value side channel.
-    serde_json::to_writer(out, &result).map_err(|_| error("output-closed"))
+) -> Result<Value, VmError> {
+    let input = serde_json::to_value(input).map_err(|_| error("invalid-input"))?;
+    invoke_with(op.id(), input, base, transport)
+}
+
+/// One bounded vm-runner response; no returned value side channel.
+fn write(out: &mut Stdout, result: &Value) -> Result<(), VmError> {
+    serde_json::to_writer(out, result).map_err(|_| error("output-closed"))
+}
+
+/// The job an exec handed back while its command may still run: outcome `unknown` with a job ID.
+fn running_job(result: &Value) -> Option<String> {
+    (result["outcome"] == "unknown")
+        .then(|| result["jobId"].as_str())
+        .flatten()
+        .filter(|id| command::job_id(id))
+        .map(str::to_owned)
+}
+
+/// A job read that found the job over: vm-runner's terminal `executed` or `not_executed`.
+fn finished(result: &Value) -> bool {
+    matches!(
+        result["outcome"].as_str(),
+        Some("executed" | "not_executed")
+    )
+}
+
+/// Tells Dekopon that Stop ends this job with `vm.job.cancel`, or that it is over.
+fn declare(stop: &Stop, phase: WorkPhase, job_id: String) -> Result<(), VmError> {
+    stop.declare::<Cancel>(phase, &CancelInput { job_id })
+        .map_err(|_| error("stop-declare-failed"))
 }
 
 #[allow(unsafe_code)]

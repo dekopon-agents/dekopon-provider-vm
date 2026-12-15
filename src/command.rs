@@ -1,6 +1,6 @@
 use crate::{
-    Artifact, ArtifactInput, CloseInput, Exec, ExecInput, Job, JobInput, ListInput, SessionClose,
-    SessionList, Vm,
+    Artifact, ArtifactInput, Cancel, CancelInput, CloseInput, Exec, ExecInput, Job, JobInput,
+    ListInput, SessionClose, SessionList, Vm,
 };
 use dekopon_provider_sdk::provider::{Proposal, Usage};
 use dekopon_provider_sdk::{SecretDrn, SecretUseProposal};
@@ -9,8 +9,8 @@ use crate::Operation;
 
 pub(crate) const MAX_ARGV: usize = 70;
 pub(crate) const MAX_BYTES: usize = 24_576;
-pub(crate) const USAGE: &str = "usage: ssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...\n       ssh --job JOBID [--wait SECONDS] [--secret DRN]\n       ssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]\n       ssh --list [--secret DRN]\n       ssh --close [--session NAME] [--secret DRN]\ntry 'ssh --help'\n";
-pub(crate) const HELP: &str = "ssh: broker-authorized commands in vm-runner jails (not SSH transport).\n\nssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...\nssh --job JOBID [--wait SECONDS] [--secret DRN]\nssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]\nssh --list [--secret DRN]\nssh --close [--session NAME] [--secret DRN]\n\n--list shows the caller's hosts. --close waits until the session's pod is gone.\nSession defaults to default; timeout is 1-25 seconds (default 25).\n--wait 1-25 seconds (no default) lets vm-runner hold a running job read until\nthe job finishes or the wait ends; poll with --wait, not sleep.\nNAME and PROFILE: lowercase letters, digits and hyphens, 1-63 characters,\nstarting with a letter or digit. Stdin passes through to exec.\nOmit --secret to use the broker's configured default, or pass a bare drn:secret:<path>.\nThe broker authorizes and injects the Bearer token; this provider never sees it.\nArtifacts return UTF-8 text up to 64 KiB, otherwise metadata only.\n.png/.jpg/.jpeg/.gif attach for inspection; .mp4 attaches for outbound use only.\nA separately authorized `asset send N` delivers an attached asset to chat.\nArtifact reads require a flat name: [A-Za-z0-9][A-Za-z0-9._-]{0,127}.\nCopy other files to a flat name under /artifacts first; listing shows all paths.\nWithout PATH, --artifacts lists the session's artifacts.\njail tools: `browse --help` (run: ssh PROFILE -- browse --help).\n-h, --help prints this help. No retries; poll an unknown outcome with --job.\n";
+pub(crate) const USAGE: &str = "usage: ssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...\n       ssh --job JOBID [--wait SECONDS] [--secret DRN]\n       ssh --cancel JOBID [--secret DRN]\n       ssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]\n       ssh --list [--secret DRN]\n       ssh --close [--session NAME] [--secret DRN]\ntry 'ssh --help'\n";
+pub(crate) const HELP: &str = "ssh: broker-authorized commands in vm-runner jails (not SSH transport).\n\nssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...\nssh --job JOBID [--wait SECONDS] [--secret DRN]\nssh --cancel JOBID [--secret DRN]\nssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]\nssh --list [--secret DRN]\nssh --close [--session NAME] [--secret DRN]\n\n--list shows the caller's hosts. --close waits until the session's pod is gone.\n--cancel ends one running job and keeps its session, files and browser:\ncancelled ends it; finished means it had already ended (read it with --job);\nvm-unknown-job means no job has that ID; vm-cancel-unsupported means the\nVM's guest cannot end commands yet and the command runs on.\nSession defaults to default; timeout is 1-25 seconds (default 25).\n--wait 1-25 seconds (no default) lets vm-runner hold a running job read until\nthe job finishes or the wait ends; poll with --wait, not sleep.\nNAME and PROFILE: lowercase letters, digits and hyphens, 1-63 characters,\nstarting with a letter or digit. Stdin passes through to exec.\nOmit --secret to use the broker's configured default, or pass a bare drn:secret:<path>.\nThe broker authorizes and injects the Bearer token; this provider never sees it.\nArtifacts return UTF-8 text up to 64 KiB, otherwise metadata only.\n.png/.jpg/.jpeg/.gif attach for inspection; .mp4 attaches for outbound use only.\nA separately authorized `asset send N` delivers an attached asset to chat.\nArtifact reads require a flat name: [A-Za-z0-9][A-Za-z0-9._-]{0,127}.\nCopy other files to a flat name under /artifacts first; listing shows all paths.\nWithout PATH, --artifacts lists the session's artifacts.\njail tools: `browse --help` (run: ssh PROFILE -- browse --help).\n-h, --help prints this help. No retries; poll an unknown outcome with --job.\n";
 const SECRET: &str = "ssh: --secret requires one bare secret DRN\n";
 pub(crate) const ARTIFACT_PATH: &str = "ssh: artifact reads require a flat name; copy the file to a flat name under /artifacts first (e.g. ssh --secret DRN PROFILE -- cp 'dir/a b.png' /artifacts/shot.png)\n";
 
@@ -89,11 +89,15 @@ fn parse(argv: &[String], stdin_piped: bool) -> Result<Proposal<Vm>, &'static st
                 }
                 wait = Some(seconds(take(argv, &mut index)?)?);
             }
-            "--job" => {
+            "--job" | "--cancel" => {
                 if operation.is_some() {
                     return Err(USAGE);
                 }
-                operation = Some(Operation::Job);
+                operation = Some(if arg == "--job" {
+                    Operation::Job
+                } else {
+                    Operation::Cancel
+                });
                 job = Some(take(argv, &mut index)?);
             }
             "--artifacts" => {
@@ -133,15 +137,19 @@ fn parse(argv: &[String], stdin_piped: bool) -> Result<Proposal<Vm>, &'static st
         return Err(USAGE);
     }
     let proposal = match op {
-        Operation::Job => {
+        Operation::Job | Operation::Cancel => {
             if session.is_some() || timeout.is_some() || exec.is_some() || !positional.is_empty() {
                 return Err(USAGE);
             }
             let id = job.filter(|s| job_id(s)).ok_or(USAGE)?;
-            Proposal::to::<Job>(JobInput {
-                job_id: id.into(),
-                wait_seconds: wait,
-            })
+            match op {
+                Operation::Job => Proposal::to::<Job>(JobInput {
+                    job_id: id.into(),
+                    wait_seconds: wait,
+                }),
+                Operation::Cancel => Proposal::to::<Cancel>(CancelInput { job_id: id.into() }),
+                _ => return Err(USAGE),
+            }
         }
         Operation::List | Operation::Close => {
             if timeout.is_some() || exec.is_some() || !positional.is_empty() {

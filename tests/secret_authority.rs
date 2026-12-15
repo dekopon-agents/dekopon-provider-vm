@@ -1,8 +1,8 @@
 //! Broker-wired real-component VM secret and artifact checks.
 mod support;
 
-use dekopon_broker::{Broker, InMemoryAuditLog, InvocationRequest};
-use dekopon_broker_host::{CommandRunOutcome, asset::AssetInputs};
+use dekopon_broker::{Broker, InvocationRequest};
+use dekopon_broker_host::{CommandRunOutcome, WorkPhase, asset::AssetInputs};
 use dekopon_broker_protocol::TraceParent;
 use dekopon_capability::InvocationOutcome;
 use serde_json::{Value, json};
@@ -16,11 +16,7 @@ use std::{
 };
 use support::{SECRET, TOKEN, context, serve, streams};
 
-async fn broker(
-    authority: &str,
-    deny: bool,
-    asset_root: Option<&std::path::Path>,
-) -> Broker<InMemoryAuditLog> {
+async fn broker(authority: &str, deny: bool, asset_root: Option<&std::path::Path>) -> Broker {
     let prefix = if asset_root.is_some() {
         "/runner/api"
     } else {
@@ -112,7 +108,7 @@ async fn cedar_denies_before_http_and_permitted_job_get_injects_exactly_one_bear
         stream.write_all(body).unwrap();
         String::from_utf8(request).unwrap()
     });
-    let (assets, mut stdout) = streams();
+    let (assets, mut stdout, _) = streams();
     let result = permitted
         .invoke(
             &context(),
@@ -182,7 +178,7 @@ async fn component_attaches(name: &str, content_type: &str) {
     let server = serve(listener, vec![created, clip]);
     let root = tempfile::tempdir().unwrap();
     let broker = broker(&authority, false, Some(root.path())).await;
-    let (assets, mut stdout) = streams();
+    let (assets, mut stdout, _) = streams();
     let mut call = request(
         "attach",
         json!({"profile":"travel","name":"default","path":name}),
@@ -296,7 +292,7 @@ async fn the_artifacts_command_with_no_path_lists_through_the_built_component() 
     assert_eq!(capability.as_str(), "vm.artifact.read");
     let mut call = request("list", input, secret_use);
     call.capability = capability;
-    let (assets, mut stdout) = streams();
+    let (assets, mut stdout, _) = streams();
     let result = broker
         .invoke(&context(), None, None, call, assets)
         .await
@@ -351,7 +347,7 @@ async fn a_wait_read_through_the_broker_sends_one_prefer_header_under_the_query_
     else {
         panic!("expected proposal")
     };
-    let (assets, mut stdout) = streams();
+    let (assets, mut stdout, conversation) = streams();
     let result = broker
         .invoke(
             &context(),
@@ -374,6 +370,12 @@ async fn a_wait_read_through_the_broker_sends_one_prefer_header_under_the_query_
         serde_json::from_slice::<Value>(&output).unwrap(),
         serde_json::from_slice::<Value>(body).unwrap()
     );
+    // The read found the job over, so Stop has nothing left to cancel.
+    let declared = conversation.await.unwrap();
+    assert_eq!(declared.len(), 1);
+    assert_eq!(declared[0].phase, WorkPhase::Ended);
+    assert_eq!(declared[0].capability.as_str(), "vm.job.cancel");
+    assert_eq!(declared[0].input, json!({"jobId":"job-1"}));
     let wires = server.join().unwrap();
     assert_eq!(wires.len(), 1);
     let wire = wires[0].to_ascii_lowercase();

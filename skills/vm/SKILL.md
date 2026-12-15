@@ -1,9 +1,9 @@
 ---
 name: vm
-description: Use when a task needs a Firecracker jail through ssh, including listing or closing hosts, browsing, recording, polling a job, or fetching an artifact.
+description: Use when a task needs a Firecracker jail through ssh, including listing or closing hosts, browsing, recording, polling or cancelling a job, or fetching an artifact.
 ---
 
-# vm: browse, record, poll, list and send
+# vm: browse, record, poll, cancel, list and send
 
 `ssh` here is a command word, not an SSH transport. It runs one argv inside a jail and
 returns JSON. Your instructions name the jail profiles you may start. The examples
@@ -66,6 +66,22 @@ is terminal: `executed` (read `exitCode`, `stdout` and `stderr`) or `not_execute
 recording only after `executed` with `exitCode` 0. On a `--wait` poll, `vm-unavailable` can mean another wait already
 holds the single wait slot, so retry later rather than treating the VM as down.
 Nothing retries on its own, and an exec is never re-run for you.
+
+## Cancel a job
+
+To end a job you no longer want, cancel it by its ID:
+
+```text
+ssh --cancel ID
+```
+
+Only that command ends. The session, its files and its open browser stay, so the next
+command picks up where you left off. Do not use `ssh --close` for this: it throws the
+host away. The answer says `cancelled` when the job was ended, or `finished` when it
+had already ended; read its result with `ssh --job ID`.
+`vm-unknown-job` means no job has that ID. `vm-cancel-unsupported` means this host
+cannot end commands yet and the command runs on until it ends by itself. When the person
+presses Stop, a job you left running is cancelled the same way.
 
 ## 4. List, then read to attach
 
