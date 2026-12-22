@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-22
+
+- Add `ssh --cancel JOBID`, its own `vm.job.cancel` capability. It ends one command and keeps the session, its files and its open browser. Configure the capability with `DELETE` and grant it apart from `vm.exec`.
+- Declare a command still running when `ssh` returns to Dekopon's Stop. The component imports `dekopon:stop/work`, so it needs Dekopon 0.123.0 or newer.
+- Attach `.gif` artifacts as `image/gif`, animation intact.
+
 ## 0.8.0 — 2026-12-06
 
 - Add commands to list and close VM sessions from ssh.
