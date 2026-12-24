@@ -901,6 +901,7 @@ fn the_help_names_wait_and_the_jails_own_browse_help() {
     }
     assert!(command::HELP.contains("\nssh --job JOBID [--wait SECONDS] [--secret DRN]\n"));
     assert!(command::HELP.contains("\njail tools: `browse --help`"));
+    assert!(command::HELP.contains("; `ffmpeg` and `node` are there too.\n"));
     assert!(command::USAGE.contains(" ssh --job JOBID [--wait SECONDS] [--secret DRN]\n"));
 }
 

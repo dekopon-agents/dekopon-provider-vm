@@ -18,8 +18,8 @@ use std::{convert::Infallible, fmt, io::Read};
 
 mod command;
 
-// The `vm` Agent Skill: untrusted model text that grants nothing.
-dekopon_provider_sdk::skills!("vm/SKILL.md");
+// The `vm` and `vm-pictures` Agent Skills: untrusted model text that grants nothing.
+dekopon_provider_sdk::skills!("vm/SKILL.md", "vm-pictures/SKILL.md");
 
 #[cfg(test)]
 const DEFAULT_BASE: &str = "https://vm-runner.vm-runner.svc.cluster.local:8443";

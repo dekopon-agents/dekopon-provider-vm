@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Ship a second Agent Skill, `vm-pictures`: code in the VM draws a chart or a movement frame by frame, and `ffmpeg` makes it a GIF or an MP4, as it does a filmed page.
+- `ssh --help` says that `ffmpeg` and `node` are in the VM too.
+
 ## 0.9.0 — 2026-12-22
 
 - Add `ssh --cancel JOBID`, its own `vm.job.cancel` capability. It ends one command and keeps the session, its files and its open browser. Configure the capability with `DELETE` and grant it apart from `vm.exec`.
