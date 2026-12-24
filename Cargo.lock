@@ -817,14 +817,15 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42af0b7cb9bb2d56b446e9b6c73170417aa3dbe9c21bf0045c5ba2666b63da63"
+checksum = "db3d3856f527f8d589d871938476b02f1f7d207372838205098962139d9a0adc"
 dependencies = [
  "async-trait",
  "dekopon-broker-host",
  "dekopon-broker-protocol",
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "dekopon-policy",
  "dekopon-storage-host",
@@ -841,12 +842,13 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker-host"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03f044b900da6bc5850f5765ef56783d2dcdff7a78bc6feca6c22b34522d8904"
+checksum = "25147a03fa6b6b9a24e5cc7bdd96d4f9f9ab7639590705d9efa80855cc3536e7"
 dependencies = [
  "dekopon-broker-protocol",
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "dekopon-http-host",
  "dekopon-provider-sdk",
@@ -867,12 +869,13 @@ dependencies = [
 
 [[package]]
 name = "dekopon-broker-protocol"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "051771c10c44f2359659b8732a9318a0cdaae141d9c3ae7055d1a6d4cd9d6ad2"
+checksum = "403dd686f1bf2fee2a8b2463bee56e5f3c46074f90bc526e0e6188b00b2c302f"
 dependencies = [
  "base64 0.23.1",
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "dekopon-provider-sdk",
  "ring",
@@ -887,9 +890,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-capability"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe6d03dd31a02f8d6044d70aebda7441c4f2f6ea7e91dca299f6264ee00ab3f4"
+checksum = "58c5e25337269035eed9f46c06a6a01168f1690ac9936f297023ab5af9aa48fc"
 dependencies = [
  "dekopon-core",
  "serde",
@@ -898,34 +901,48 @@ dependencies = [
 ]
 
 [[package]]
-name = "dekopon-core"
-version = "0.124.0"
+name = "dekopon-concurrency"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf6ed6f5511308fca0e97c32b17dc1d41de13a0ec13adb3f1e47041814c5cd0"
+checksum = "4c583954732ed29c75a3a82a994fd2504778d72736d3e50a95e66715d83fe342"
 dependencies = [
- "base64 0.23.1",
- "libc",
+ "dekopon-core",
  "parking_lot 0.13.0",
- "rustix",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tempfile",
  "thiserror",
  "tokio",
  "tracing",
 ]
 
 [[package]]
-name = "dekopon-http-host"
-version = "0.124.0"
+name = "dekopon-core"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e65e35c3c8793e54a3c89bcb9b3a103cb2caf5968d689f2d0e03c9f637470b9"
+checksum = "4bddb872cfd5c22f92af8b695a71f9c6bfb8c94e5996b0d31739ad4aa3823809"
+dependencies = [
+ "base64 0.23.1",
+ "libc",
+ "parking_lot 0.13.0",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "dekopon-http-host"
+version = "0.128.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ef59738abed199d17ca94681d4f6aba2e798ffdc43ebfc731909dc0de963134"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
  "bytes",
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "dekopon-telemetry",
  "flate2",
@@ -946,14 +963,15 @@ dependencies = [
 
 [[package]]
 name = "dekopon-policy"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2c18f9d210d97b888565a08131df8b15b192ee0fd65378a9d0b0116e8c4cf8d"
+checksum = "c3e4e21cdf96d8d76901419cf5ac0b09bc0edd18c9d943ccc01f82f725e8c5ba"
 dependencies = [
  "cedar-policy",
  "dekopon-capability",
  "dekopon-core",
  "miette",
+ "percent-encoding",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -962,9 +980,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-provider-sdk"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f55d36a8d6fd5a4e8c050e91d6517d8837082ce13dee0cc53787b4c340b0c628"
+checksum = "39aef6289aea2b9ff8d1c507a0d942947aebb96c3a2d57567930c8dbb03c3baf"
 dependencies = [
  "clap",
  "dekopon-capability",
@@ -978,14 +996,15 @@ dependencies = [
 
 [[package]]
 name = "dekopon-provider-sdk-testkit"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99898590949cfdf515fca4bd9a245cb94bdd4bb7cf2d4e89636279222e5f5a9b"
+checksum = "060afe3649dd7dc9b00c7608f1370efa9b964bb78d87e1ad760f674c5cf2082c"
 dependencies = [
  "axum",
  "dekopon-broker-host",
  "dekopon-broker-protocol",
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "dekopon-http-host",
  "dekopon-provider-sdk",
@@ -1004,14 +1023,15 @@ dependencies = [
 
 [[package]]
 name = "dekopon-storage-host"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f851ca59324730daa945b1238d2648e112a4147d951d6b1ab7f4bec8d94878ce"
+checksum = "585730620ff9c223b759b28ffc50b72e7242ab818cc396c43b963f49b7ca2fe9"
 dependencies = [
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "getrandom 0.4.3",
- "parking_lot 0.13.0",
+ "libc",
  "rustix",
  "serde",
  "serde_json",
@@ -1022,9 +1042,9 @@ dependencies = [
 
 [[package]]
 name = "dekopon-telemetry"
-version = "0.124.0"
+version = "0.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3298e45a7c05b82e365952c00f56eafd496a2b0e1351d0eaaafceca169cd58b3"
+checksum = "4aaa60c8343415ca742963ce47b398f463fdbd0d93534bce7c8c75978ebd30eb"
 dependencies = [
  "opentelemetry",
  "parking_lot 0.13.0",
@@ -1043,6 +1063,7 @@ dependencies = [
  "dekopon-broker-host",
  "dekopon-broker-protocol",
  "dekopon-capability",
+ "dekopon-concurrency",
  "dekopon-core",
  "dekopon-http-host",
  "dekopon-provider-sdk",
@@ -1205,7 +1226,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2434,7 +2455,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2687,14 +2708,14 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "once_cell",
  "ring",
@@ -3136,7 +3157,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3898,7 +3919,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

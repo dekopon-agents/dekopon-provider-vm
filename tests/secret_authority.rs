@@ -4,7 +4,8 @@ mod support;
 use dekopon_broker::{Broker, InvocationRequest};
 use dekopon_broker_host::{CommandRunOutcome, WorkPhase, asset::AssetInputs};
 use dekopon_broker_protocol::TraceParent;
-use dekopon_capability::InvocationOutcome;
+use dekopon_capability::{InvocationOutcome, InvocationResult};
+use dekopon_core::base64::{Engine as _, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +15,10 @@ use std::{
     thread,
     time::Duration,
 };
-use support::{SECRET, TOKEN, context, serve, streams};
+use support::{
+    BRIEF, BUYER, SECRET, SELLER, TOKEN, UNGRANTED, context, login_token, serve, serve_after,
+    streams,
+};
 
 async fn broker(authority: &str, deny: bool, asset_root: Option<&std::path::Path>) -> Broker {
     let prefix = if asset_root.is_some() {
@@ -414,4 +418,166 @@ async fn the_legacy_authority_realm_spelling_is_refused_in_the_guest_before_any_
         ("usage", "ssh: --secret requires one bare secret DRN\n")
     );
     assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}
+
+fn http(status: &str, body: &Value) -> Vec<u8> {
+    let body = body.to_string();
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// Runs `browse open` with one `--precondition` for each login: its result and its stdout.
+async fn start_with(authority: &str, logins: &[(&str, &str)]) -> (InvocationResult, Vec<u8>) {
+    let broker = broker(authority, false, None).await;
+    let mut words = vec!["--secret".to_owned(), SECRET.to_owned()];
+    for (slot, login) in logins {
+        words.extend(["--precondition".to_owned(), format!("{slot}={login}")]);
+    }
+    words.extend(["qa", "--", "browse", "open", "https://site.example"].map(str::to_owned));
+    let proposed = broker
+        .run_command(&context(), None, None, "ssh", &words, false)
+        .await
+        .unwrap();
+    let CommandRunOutcome::Proposed {
+        capability,
+        input,
+        secret_use,
+    } = proposed
+    else {
+        panic!("expected proposal, got {proposed:?}")
+    };
+    assert_eq!(capability.as_str(), "vm.exec");
+    assert!(!input.to_string().contains("drn:"), "{input}");
+    let mut call = request("start", input, secret_use);
+    call.capability = capability;
+    let (assets, mut stdout, _) = streams();
+    let result = broker
+        .invoke(&context(), None, None, call, assets)
+        .await
+        .unwrap();
+    let mut output = Vec::new();
+    stdout.read_to_end(&mut output).unwrap();
+    (result.result, output)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_and_two_logins_reach_the_exec_request_beside_the_runners_bearer() {
+    for logins in [
+        &[("persona", BUYER)][..],
+        &[("persona", BUYER), ("second_persona", SELLER)],
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let authority = listener.local_addr().unwrap().to_string();
+        let executed = json!({"outcome":"executed","exitCode":0,"stdout":"","stderr":""});
+        let server = serve(
+            listener,
+            vec![
+                http("201 Created", &json!({"sessionId":"session-1"})),
+                http("200 OK", &executed),
+            ],
+        );
+        let (result, output) = start_with(&authority, logins).await;
+        assert_eq!(result.outcome, InvocationOutcome::Succeeded, "{result:?}");
+        assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), executed);
+        let wires = server.join().unwrap();
+        assert_eq!(
+            wires
+                .iter()
+                .map(|wire| wire.lines().next().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "POST /v1/sessions HTTP/1.1",
+                "POST /v1/sessions/session-1/exec HTTP/1.1"
+            ]
+        );
+        let bearer = format!("authorization: Bearer {TOKEN}\r\n");
+        assert!(wires.iter().all(|wire| wire.contains(&bearer)), "{wires:?}");
+        let header = |wire: &str| {
+            wire.lines()
+                .find_map(|line| line.strip_prefix("x-dekopon-vm-precondition: v1."))
+                .map(str::to_owned)
+        };
+        assert_eq!(header(&wires[0]), None);
+        let sent = URL_SAFE_NO_PAD.decode(header(&wires[1]).unwrap()).unwrap();
+        let sent: Vec<Value> = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(
+            sent.iter()
+                .map(|login| (login["name"].clone(), login["value"].clone()))
+                .collect::<Vec<_>>(),
+            logins
+                .iter()
+                .map(|(slot, login)| (json!(slot), json!(login_token(login))))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ungranted_login_is_refused_by_slot_before_any_request_reaches_the_runner() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    let (result, output) =
+        start_with(&authority, &[("persona", BUYER), ("admin", UNGRANTED)]).await;
+    assert_eq!(result.outcome, InvocationOutcome::Denied);
+    assert_eq!(
+        result.detail.unwrap().message,
+        "admin: secret-denied (retryable=false)"
+    );
+    assert!(output.is_empty());
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_precondition_failed_answer_prints_every_entry() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    // Stand-in entries: the provider passes vm-runner's answer on without reading them.
+    let refused = json!({
+        "outcome": "not_executed",
+        "reason": "precondition_failed",
+        "preconditions": [
+            {"name": "persona", "message": "the profile declares no such slot"},
+            {"name": "second_persona", "message": "the login expired"}
+        ]
+    });
+    let server = serve(
+        listener,
+        vec![
+            http("201 Created", &json!({"sessionId":"session-1"})),
+            http("200 OK", &refused),
+        ],
+    );
+    let (result, output) = start_with(
+        &authority,
+        &[("persona", BUYER), ("second_persona", SELLER)],
+    )
+    .await;
+    assert_eq!(result.outcome, InvocationOutcome::Succeeded, "{result:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), refused);
+    assert_eq!(server.join().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_expires_before_the_command_is_refused_by_slot_and_says_to_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = listener.local_addr().unwrap().to_string();
+    // The session is slow to come up, so the login is dead before the exec request.
+    let server = serve_after(
+        listener,
+        Duration::from_secs(4),
+        vec![http("201 Created", &json!({"sessionId":"session-1"}))],
+    );
+    let (result, output) = start_with(&authority, &[("persona", BRIEF)]).await;
+    assert_eq!(result.outcome, InvocationOutcome::Denied, "{result:?}");
+    let message = result.detail.unwrap().message;
+    assert!(
+        message.contains("\nhttp-denied: persona: login expired before exec (retryable=true)"),
+        "{message}"
+    );
+    assert!(output.is_empty());
+    assert_eq!(server.join().unwrap().len(), 1);
 }

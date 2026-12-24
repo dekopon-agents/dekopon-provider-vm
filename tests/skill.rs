@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 const SKILL: &str = include_str!("../skills/vm/SKILL.md");
 const DRN: &str = "drn:secret:vm/token";
+const SLOT_DRN: &str = "persona=drn:secret:site/buyer";
 
 fn front_matter() -> Vec<(&'static str, &'static str)> {
     let rest = SKILL.strip_prefix("---\n").expect("front matter opens");
@@ -72,6 +73,7 @@ fn every_ssh_line_the_skill_shows_parses_into_a_proposal() {
             .map(|w| match w.as_str() {
                 "PROFILE" => "jail",
                 "DRN" => DRN,
+                "SLOT=DRN" => SLOT_DRN,
                 "ID" => "job-1",
                 other => other,
             })

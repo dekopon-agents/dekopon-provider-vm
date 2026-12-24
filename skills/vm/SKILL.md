@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Use when a task needs a Firecracker jail through ssh, including listing or closing hosts, browsing, recording, polling or cancelling a job, or fetching an artifact.
+description: Use when a task needs a Firecracker jail through ssh, including starting one with a test login, listing or closing hosts, browsing, recording, polling or cancelling a job, or fetching an artifact.
 ---
 
 # vm: browse, record, poll, cancel, list and send
@@ -17,13 +17,36 @@ reason. If you reach your session quota, close a host you no longer need.
 `ssh --close` closes the default session. Use `ssh --close --session NAME` for
 another host. Once the command returns success, the pod is gone.
 
+## Start with a login
+
+Do this before anything else when the task needs a test login. The login is there only
+if the VM is started with it, and any command can be the one that starts it,
+`browse --help` included. So put both flags on the first command:
+
+```text
+ssh --secret DRN --precondition SLOT=DRN PROFILE -- browse open ADDRESS
+```
+
+Your instructions name all three values. `--secret` takes the runner's secret, and
+`--precondition` needs it even when it is the default. `SLOT` is the slot the profile
+declares, and the `DRN` after it is the login's secret. Repeat `--precondition` for
+another slot.
+
+The VM starts with the login in the file `/run/preconditions/SLOT`, or the command
+prints every reason it couldn't. Fix what the reasons name; `retryable=true` means run
+the same command again. The login lasts at most five minutes, so log in at once.
+
+To switch persona, close the session with `ssh --close` and start another with the
+other login.
+
 ## 1. Open a page
 
 ```text
 ssh PROFILE -- browse --help
 ```
 
-`browse --help` is the authority on the jail's browser; read it first. The browser stays
+`browse --help` is the authority on the jail's browser; read it first (if the task needs a
+login, start the VM with it as above). The browser stays
 open for the life of the jail, so open a page once, then look at it:
 
 ```text
