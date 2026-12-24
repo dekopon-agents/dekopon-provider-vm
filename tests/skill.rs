@@ -10,6 +10,7 @@ const SKILL: &str = include_str!("../skills/vm/SKILL.md");
 /// `browse --help` as vm-runner's `images/guest/browse` has it; CI compares the two.
 const BROWSE_HELP: &str = include_str!("fixtures/browse-help.txt");
 const DRN: &str = "drn:secret:vm/token";
+const SLOT_DRN: &str = "persona=drn:secret:site/buyer";
 
 /// Every skill in the repository, by the path the component embeds it under.
 fn skills() -> Vec<(String, String)> {
@@ -97,11 +98,11 @@ fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
             let argv: Vec<_> = front
                 .iter()
                 .map(|word| (*word).to_owned())
-                .chain(
-                    words[1..]
-                        .iter()
-                        .map(|word| word.replace("PROFILE", "jail").replace("DRN", DRN)),
-                )
+                .chain(words[1..].iter().map(|word| match word.as_str() {
+                    "DRN" => DRN.to_owned(),
+                    "SLOT=DRN" => SLOT_DRN.to_owned(),
+                    word => word.replace("PROFILE", "jail"),
+                }))
                 .collect();
             match provider::command::<Vm>(&argv, false) {
                 CommandRunOutcome::Proposed { .. } => seen += 1,

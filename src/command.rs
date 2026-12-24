@@ -6,8 +6,9 @@ use crate::{
     SessionList, SessionStop, Vm, VmInput,
 };
 use dekopon_provider_sdk::provider::{Proposal, Usage};
-use dekopon_provider_sdk::{SecretDrn, SecretUseProposal};
+use dekopon_provider_sdk::{SecretDrn, SecretUseProposal, VmPrecondition};
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 /// The private leading word the `scp` alias adds; a person never types it.
 pub(crate) const SCP: &str = "--scp";
@@ -17,7 +18,7 @@ pub(crate) const MAX_BYTES: usize = 24_576;
 pub(crate) const MAX_SECONDS: u32 = 240;
 pub(crate) const MAX_PATH: usize = 4_096;
 
-const SSH_USAGE: &str = "usage: ssh [--timeout SECONDS] [--secret DRN] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n";
+const SSH_USAGE: &str = "usage: ssh [--timeout SECONDS] [--secret DRN [--precondition SLOT=DRN]...] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n";
 const SCP_USAGE: &str = "usage: scp [--secret DRN] FILE VM:PATH\n       scp [--secret DRN] VM:PATH [FILE]\nVM is PROFILE or PROFILE/LABEL. Try 'scp --help'.\n";
 
 // An agent's prompt carries each page, cut at 2,048 bytes.
@@ -48,6 +49,13 @@ Exit status, besides the command's own:
 
 `ssh VM -- browse --help` lists the browser's commands. `scp --help` copies files.
 --secret DRN picks a login for the runner; leave it out to use the broker's default.
+
+--precondition SLOT=DRN starts the VM with a login at /run/preconditions/SLOT, or
+says why not. It needs --secret too, even for the default. Your instructions name
+the slot and both secrets:
+  ssh --secret drn:secret:vm/runner --precondition persona=drn:secret:site/buyer qa -- pwd
+Put it on the first command: only a start takes a login, which lasts five minutes at
+most. Repeat it for another slot. For another persona, close the VM first.
 ";
 pub(crate) const SCP_HELP: &str = "\
 scp: copy one file into or out of a VM.
@@ -65,6 +73,11 @@ Attaching doesn't send: `asset send N` does. A file may be 8 MiB. Copying in sta
 the VM if needed. Exit status is 75 when there's no room, 255 when the copy failed.
 --secret DRN picks a login for the runner; leave it out to use the broker's default.
 ";
+pub(crate) const PRECONDITION_SLOT: &str = "ssh: --precondition takes SLOT=DRN, the slot and the login's secret from your instructions (e.g. --precondition persona=drn:secret:site/buyer); SLOT is 1-255 ASCII letters, digits, - or _\n";
+pub(crate) const PRECONDITION_REPEATED: &str =
+    "ssh: --precondition names one slot twice: give each slot once, with the one login you want\n";
+pub(crate) const PRECONDITION_SECRET: &str = "ssh: --precondition needs --secret DRN too: add the runner's secret from your instructions, even if it is the default\n";
+pub(crate) const PRECONDITION_FORM: &str = "ssh: --precondition only goes with a command: ssh --secret DRN --precondition SLOT=DRN VM -- COMMAND...; leave it off scp, --list, --stop and --close\n";
 const SECRET: &str = "ssh: --secret requires one bare secret DRN\n";
 
 type Refusal = Cow<'static, str>;
@@ -84,18 +97,69 @@ pub(crate) fn help(argv: &[String]) -> Option<&'static str> {
 }
 
 pub(crate) fn propose(argv: &[String], stdin_piped: bool) -> Result<Proposal<Vm>, Usage> {
-    let (proposal, secret) = match argv.split_first() {
+    let (proposal, secret_use) = match argv.split_first() {
         Some((first, rest)) if first == SCP => scp(rest),
         _ => ssh(argv, stdin_piped),
     }
     .map_err(Usage::new)?;
-    Ok(match secret {
-        Some(secret) => proposal.with_secret_use(SecretUseProposal::HttpBearer { secret }),
+    Ok(match secret_use {
+        Some(secret_use) => proposal.with_secret_use(secret_use),
         None => proposal,
     })
 }
 
-type Parsed = (Proposal<Vm>, Option<SecretDrn>);
+type Parsed = (Proposal<Vm>, Option<SecretUseProposal>);
+
+fn bearer(secret: SecretDrn) -> SecretUseProposal {
+    SecretUseProposal::HttpBearer { secret }
+}
+
+/// The bearer alone, or with the logins a VM starts with. A refusal holds every line to fix.
+fn secret_use(
+    verb: Verb,
+    secret: Option<SecretDrn>,
+    logins: &[Option<&String>],
+) -> Result<Option<SecretUseProposal>, Refusal> {
+    if logins.is_empty() {
+        return Ok(secret.map(bearer));
+    }
+    if !matches!(verb, Verb::Run) {
+        return Err(PRECONDITION_FORM.into());
+    }
+    let preconditions: Vec<_> = logins
+        .iter()
+        .filter_map(|login| precondition((*login)?))
+        .collect();
+    let slots: BTreeSet<_> = preconditions.iter().map(|login| &login.name).collect();
+    let problems: String = [
+        (preconditions.len() < logins.len(), PRECONDITION_SLOT),
+        (slots.len() < preconditions.len(), PRECONDITION_REPEATED),
+        (secret.is_none(), PRECONDITION_SECRET),
+    ]
+    .into_iter()
+    .filter_map(|(found, line)| found.then_some(line))
+    .collect();
+    match secret {
+        Some(secret) if problems.is_empty() => Ok(Some(SecretUseProposal::VmPreconditions {
+            secret,
+            preconditions,
+        })),
+        _ => Err(problems.into()),
+    }
+}
+
+/// One `SLOT=DRN`; the refusal text is fixed, so a malformed value is only `None`.
+fn precondition(value: &str) -> Option<VmPrecondition> {
+    let (name, secret) = value.split_once('=')?;
+    let slot = (1..=255).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+    Some(VmPrecondition {
+        name: slot.then(|| name.to_owned())?,
+        secret: secret.parse().ok()?,
+    })
+}
 
 /// What an `ssh` line does; `Run` until a flag says otherwise.
 #[derive(Clone, Copy)]
@@ -118,6 +182,8 @@ fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
     let mut words = argv.iter();
     let (mut verb, mut secret, mut timeout, mut vm, mut command) =
         (Verb::Run, None, None, None, None);
+    // Each `--precondition` value as typed.
+    let mut logins = Vec::new();
     while let Some(word) = words.next() {
         let named = match word.as_str() {
             "--" => {
@@ -126,6 +192,10 @@ fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
             }
             "--secret" => {
                 once(&mut secret, drn(words.next())?, SECRET)?;
+                continue;
+            }
+            "--precondition" => {
+                logins.push(words.next());
                 continue;
             }
             "--timeout" => {
@@ -148,6 +218,7 @@ fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
         }
         verb = named;
     }
+    let secret_use = secret_use(verb, secret, &logins)?;
     let proposal = match (verb, vm, command, timeout) {
         (Verb::Run, Some(vm), Some(command), timeout) => {
             if command.first().is_none_or(String::is_empty)
@@ -171,7 +242,7 @@ fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
             return Err(SSH_USAGE.into());
         }
     };
-    Ok((proposal, secret))
+    Ok((proposal, secret_use))
 }
 
 /// One end of a copy.
@@ -190,6 +261,7 @@ fn scp(argv: &[String]) -> Result<Parsed, Refusal> {
         match word.as_str() {
             "--" if options => options = false,
             "--secret" if options => once(&mut secret, drn(words.next())?, SECRET)?,
+            "--precondition" if options => return Err(PRECONDITION_FORM.into()),
             option if options && option.starts_with('-') => {
                 return Err(format!("scp: there is no option {option}\n{SCP_USAGE}").into());
             }
@@ -241,7 +313,7 @@ fn scp(argv: &[String]) -> Result<Parsed, Refusal> {
         }
         _ => return Err(SCP_USAGE.into()),
     };
-    Ok((proposal, secret))
+    Ok((proposal, secret.map(bearer)))
 }
 
 fn copy_in(from: String, vm: VmName, path: String) -> Proposal<Vm> {

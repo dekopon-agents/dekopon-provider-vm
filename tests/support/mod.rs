@@ -3,9 +3,10 @@
 
 use async_trait::async_trait;
 use dekopon_broker::{
-    AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
-    IdentityDirectory, InvocationRequest, PolicyEngine, PolicyWorld, SecretCatalog, SecretMaterial,
-    SecretResolutionError, SecretResolver, SecretUseBinding,
+    AgentCredentials, AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute,
+    ConstraintCatalog, ConstraintSet, IdentityDirectory, InvocationRequest, IssuedToken,
+    PolicyEngine, PolicyWorld, SecretCatalog, SecretMaterial, SecretResolutionError,
+    SecretResolver, SecretUseBinding, VmLoginError,
 };
 use dekopon_broker_host::{
     BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CommandRunOutcome,
@@ -15,8 +16,8 @@ use dekopon_broker_protocol::{
     AssetEncoding, AssetRow, ChatScopeClaim, ChatTransportKind, Conversation, ConversationKind,
     Streams, TraceParent, Trigger,
 };
-use dekopon_capability::InvocationOutcome;
-use dekopon_core::{Actor, SecretDrn};
+use dekopon_capability::{HttpPathRule, InvocationOutcome};
+use dekopon_core::{Actor, SecretBytes, SecretDrn, SecretSinkKind};
 use dekopon_http_host::asset::AssetDirectory;
 use dekopon_storage_host::{StorageHost, StorageLimits};
 use serde::Deserialize;
@@ -29,11 +30,28 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const SECRET: &str = "drn:secret:vm/token";
 const TOKEN: &str = "broker-only-test-token";
+pub const BUYER: &str = "drn:secret:site/buyer";
+pub const SELLER: &str = "drn:secret:site/seller";
+/// A login that expires a second after it is signed.
+pub const BRIEF: &str = "drn:secret:site/brief";
+/// A login the agent lists and the secret map binds, but no policy permits.
+pub const UNGRANTED: &str = "drn:secret:site/admin";
+
+fn logins() -> impl Iterator<Item = SecretDrn> {
+    [BUYER, SELLER, BRIEF, UNGRANTED]
+        .map(|login| login.parse().unwrap())
+        .into_iter()
+}
+
+/// The token the test broker signs for a login.
+pub fn login_token(login: &str) -> String {
+    format!("signed-for-{login}")
+}
 const EXAMPLE: &str = include_str!("../../examples/broker.yaml");
 const POLICIES: &str = include_str!("../../examples/policies.cedar");
 
@@ -44,6 +62,15 @@ struct Resolver;
 impl SecretResolver for Resolver {
     async fn resolve(&self, _: &SecretDrn) -> Result<SecretMaterial, SecretResolutionError> {
         Ok(SecretMaterial::new(TOKEN.as_bytes().to_vec()))
+    }
+    async fn vm_login(&self, secret: &SecretDrn) -> Result<IssuedToken, VmLoginError> {
+        let lifetime = if secret.as_str() == BRIEF { 1 } else { 300 };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Ok(IssuedToken {
+            token: SecretBytes::new(login_token(secret.as_str()).into_bytes()),
+            jti: format!("id-of-{secret}"),
+            exp: now.as_secs() + lifetime,
+        })
     }
 }
 
@@ -302,7 +329,7 @@ impl Lab {
                 .map(|capability| (capability.id.clone(), "vm".parse().unwrap())),
         )
         .unwrap()
-        .with_secrets([SECRET.parse().unwrap()]);
+        .with_secrets(logins().chain([SECRET.parse().unwrap()]));
         let vm = &example["capabilities"]["vm"];
         let catalog = ConstraintCatalog::new(capabilities.into_iter().map(|capability| {
             let mut constraints = vm["constraints"].clone();
@@ -323,22 +350,41 @@ impl Lab {
                 },
             )
         }))
-        .unwrap()
-        .with_agent_credentials(BTreeMap::from([(
-            "example-agent".parse().unwrap(),
+        .unwrap();
+        let mut credentials: AgentCredentials =
             serde_json::from_value(example["agents"]["example-agent"]["credentials"].clone())
-                .unwrap(),
+                .unwrap();
+        for listed in credentials.by_provider.values_mut() {
+            listed.pick.extend(logins());
+        }
+        let catalog = catalog.with_agent_credentials(BTreeMap::from([(
+            "example-agent".parse().unwrap(),
+            credentials,
         )]));
+        let policies = format!(
+            r#"{POLICIES}
+            @id("login") permit(principal == Dekopon::Principal::"example-caller", action == Dekopon::Action::"secret.use", resource) when {{ context.capability == "vm.exec" && context.sink == "vmPrecondition" && [Dekopon::Secret::"{BUYER}", Dekopon::Secret::"{SELLER}", Dekopon::Secret::"{BRIEF}"].contains(resource) }};
+            "#
+        );
         let broker = Broker::new(
             registry,
             "broker".parse().unwrap(),
-            PolicyEngine::new(POLICIES, &world).unwrap(),
+            PolicyEngine::new(&policies, &world).unwrap(),
             catalog,
             IdentityDirectory::empty(),
             BrokerLimits::default(),
         )
         .unwrap()
-        .with_secret_catalog(SecretCatalog::new(bindings(authority), Arc::new(Resolver)).unwrap())
+        .with_secret_catalog(
+            SecretCatalog::new(
+                bindings(authority)
+                    .into_iter()
+                    .chain(login_bindings(authority))
+                    .collect(),
+                Arc::new(Resolver),
+            )
+            .unwrap(),
+        )
         .unwrap();
         Self {
             broker,
@@ -364,22 +410,42 @@ impl Lab {
         self.run_with(line, None, None).await
     }
 
-    /// Runs one command line with quotes, as a shell would split it.
+    /// Runs a command line whose stdin stays open for `delay`.
+    pub async fn run_slowly(&self, line: &str, delay: Duration) -> Ran {
+        let (end, feeder) = UnixStream::pair().unwrap();
+        thread::spawn(move || {
+            thread::sleep(delay);
+            drop(feeder);
+        });
+        self.run_reading(line, Some(end.into()), None).await
+    }
+
     pub async fn run_with(
         &self,
         line: &str,
         stdin: Option<&[u8]>,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Ran {
-        let words = shlex::split(line).unwrap();
         let stdin = stdin.map(|bytes| {
             let (end, mut feeder) = UnixStream::pair().unwrap();
             let bytes = bytes.to_vec();
             thread::spawn(move || {
+                // A provider that has read enough hangs up.
                 let _ = feeder.write_all(&bytes);
             });
             OwnedFd::from(end)
         });
+        self.run_reading(line, stdin, cancel).await
+    }
+
+    /// Runs one command line with quotes, as a shell would split it.
+    async fn run_reading(
+        &self,
+        line: &str,
+        stdin: Option<OwnedFd>,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Ran {
+        let words = shlex::split(line).unwrap();
         let (stdout, mut reader) = UnixStream::pair().unwrap();
         let read = thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -526,6 +592,25 @@ fn merge(base: &mut Value, top: &Value) {
         (_, Value::Null) => {}
         (base, top) => *base = top.clone(),
     }
+}
+
+/// What the README tells an operator to bind for a login.
+fn login_bindings(authority: &str) -> impl Iterator<Item = SecretUseBinding> {
+    logins().map(move |login| SecretUseBinding {
+        binding_id: format!("login-{}", login.as_str().rsplit('/').next().unwrap()),
+        secret: login,
+        capabilities: ["vm.exec".parse().unwrap()].into(),
+        sink: SecretSinkKind::VmPrecondition,
+        basic_username: None,
+        header: None,
+        allowed_hosts: vec![authority.into()],
+        allowed_methods: vec!["POST".into()],
+        allowed_paths: vec![HttpPathRule::SegmentPrefix {
+            path: "/runner/v1/sessions".into(),
+        }],
+        allow_query: false,
+        max_injections: 1,
+    })
 }
 
 /// The bindings in the example's commented secret-map fragment, for the runner at `authority`.

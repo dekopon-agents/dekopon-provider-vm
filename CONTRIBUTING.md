@@ -8,7 +8,8 @@ Keep the provider closed and deterministic:
   host capability;
 - never commit `.wasm`, checksums, `dist/`, or `target/`;
 - keep every public failure secret-free, rendered command-word text included. The provider's own
-  sentences are fixed; the runner's pass through, with only the VM's name rewritten;
+  sentences are fixed. The runner's pass through, with only the VM's name rewritten, and so does the
+  host's reason for refusing a request;
 - run `cargo deny --all-features check bans licenses sources advisories` after a lock change; the
   shared CI's SBOM step is the dependency-license record, not a committed file.
 

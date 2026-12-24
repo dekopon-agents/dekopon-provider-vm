@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Use when a task needs a small VM through ssh or scp, to run commands, open or film a web page, copy files in or out, or list, stop and close VMs.
+description: Use when a task needs a small VM through ssh or scp, to run commands, open or film a web page, start one with a test login, copy files in or out, or list, stop and close VMs.
 ---
 
 # vm: run commands, browse, record and copy files
@@ -17,6 +17,24 @@ same in every form.
 ```text
 ssh PROFILE/buyer -- uname -a
 ```
+
+## Start with a login
+
+Do this before anything else when the task needs a test login. The login is there only if the VM is
+started with it, and any command can be the one that starts it. So put both flags on the first:
+
+```text
+ssh --secret DRN --precondition SLOT=DRN PROFILE/buyer -- browse open ADDRESS
+```
+
+Your instructions name all three values. `--secret` takes the runner's secret, and `--precondition`
+needs it even when it is the default. `SLOT` is the slot the profile declares, and the `DRN` after it
+is the login's secret. Repeat `--precondition` for another slot. `scp` can't start a VM with a login.
+
+The VM starts with the login in the file `/run/preconditions/SLOT`, or the message gives every reason
+it couldn't. Fix what the reasons name; where one says to try again, run the same command again. The
+login lasts at most five minutes, so log in at once. To switch persona, use another label, or
+`ssh --close` the VM and start it with the other login.
 
 ## Browse
 

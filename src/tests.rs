@@ -1,5 +1,5 @@
 use super::*;
-use dekopon_provider_sdk::{CommandRunOutcome, SecretUseProposal};
+use dekopon_provider_sdk::{CommandRunOutcome, SecretUseProposal, VmPrecondition};
 use serde_json::Value;
 
 const SECRET: &str = "drn:secret:vm/token";
@@ -244,13 +244,118 @@ fn a_login_is_named_beside_the_input_and_once() {
     }
 }
 
+const LOGIN: &str = "--precondition persona=drn:secret:site/buyer";
+
+#[test]
+fn a_vm_starts_with_the_logins_that_are_named() {
+    for (line, expected) in [
+        (
+            format!("ssh --secret {SECRET} {LOGIN} qa -- pwd"),
+            &[("persona", "drn:secret:site/buyer")][..],
+        ),
+        (
+            format!(
+                "ssh {LOGIN} qa --precondition Slot_2-b=drn:secret:site/seller --secret {SECRET} -- pwd"
+            ),
+            &[
+                ("persona", "drn:secret:site/buyer"),
+                ("Slot_2-b", "drn:secret:site/seller"),
+            ],
+        ),
+    ] {
+        let CommandRunOutcome::Proposed {
+            capability,
+            input,
+            secret_use,
+        } = run(&line, false)
+        else {
+            panic!("{line} proposes nothing");
+        };
+        assert_eq!(capability.as_str(), "vm.exec");
+        assert!(!input.to_string().contains("drn:"));
+        assert_eq!(
+            secret_use,
+            Some(SecretUseProposal::VmPreconditions {
+                secret: SECRET.parse().unwrap(),
+                preconditions: expected
+                    .iter()
+                    .map(|(name, secret)| VmPrecondition {
+                        name: (*name).into(),
+                        secret: secret.parse().unwrap(),
+                    })
+                    .collect(),
+            })
+        );
+    }
+    // After `--` it is the command's.
+    assert_eq!(
+        proposed("ssh qa -- run --precondition x").1["argv"],
+        json!(["run", "--precondition", "x"])
+    );
+}
+
+#[test]
+fn a_refused_precondition_says_everything_to_fix() {
+    use command::{
+        PRECONDITION_FORM as FORM, PRECONDITION_REPEATED as REPEATED,
+        PRECONDITION_SECRET as NEEDS_SECRET, PRECONDITION_SLOT as SLOT,
+    };
+    assert_eq!(refused(&format!("ssh {LOGIN} qa -- pwd")), NEEDS_SECRET);
+    assert_eq!(
+        refused(&format!(
+            "ssh --secret {SECRET} {LOGIN} --precondition persona=drn:secret:site/seller qa -- pwd"
+        )),
+        REPEATED
+    );
+    let long = format!("{}=drn:secret:site/buyer", "a".repeat(256));
+    for malformed in [
+        "persona",
+        "drn:secret:site/buyer",
+        "=drn:secret:site/buyer",
+        "persona=",
+        "persona=buyer",
+        "per.sona=drn:secret:site/buyer",
+        "../persona=drn:secret:site/buyer",
+        &long,
+    ] {
+        assert_eq!(
+            refused(&format!(
+                "ssh --secret {SECRET} --precondition {malformed} qa -- pwd"
+            )),
+            SLOT,
+            "{malformed}"
+        );
+    }
+    assert_eq!(
+        refused(&format!("ssh --secret {SECRET} --precondition")),
+        SLOT
+    );
+    assert_eq!(
+        refused(&format!(
+            "ssh {LOGIN} {LOGIN} --precondition persona qa -- pwd"
+        )),
+        [SLOT, REPEATED, NEEDS_SECRET].concat()
+    );
+    for form in [
+        "ssh --list",
+        "ssh --stop qa",
+        "ssh --close qa",
+        "scp a qa:b",
+        "scp qa:b",
+    ] {
+        for secret in [String::new(), format!("--secret {SECRET}")] {
+            assert_eq!(refused(&format!("{form} {secret} {LOGIN}")), FORM, "{form}");
+        }
+    }
+}
+
 #[test]
 fn the_flags_that_went_are_refused_with_the_usage() {
     for flag in ["--job", "--wait", "--cancel", "--artifacts", "--session"] {
         assert_eq!(
             refused(&format!("ssh {flag} x qa -- true")),
             format!(
-                "ssh: there is no option {flag}\nusage: ssh [--timeout SECONDS] [--secret DRN] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n"
+                "ssh: there is no option {flag}\nusage: ssh [--timeout SECONDS] [--secret DRN [--precondition SLOT=DRN]...] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n"
             )
         );
     }
@@ -306,13 +411,15 @@ fn every_line_the_pages_show_runs() {
     let mut shown = 0;
     for page in [command::SSH_HELP, command::SCP_HELP] {
         for line in page.lines().filter_map(|line| line.strip_prefix("  ")) {
-            if let Some((line, _)) = line.split_once("  ")
-                && (line.starts_with("ssh ") || line.starts_with("scp "))
-            {
-                proposed(line);
+            let line = line.split("  ").next().unwrap();
+            if line.starts_with("ssh ") || line.starts_with("scp ") {
+                assert!(
+                    matches!(run(line, false), CommandRunOutcome::Proposed { .. }),
+                    "{line}"
+                );
                 shown += 1;
             }
         }
     }
-    assert_eq!(shown, 8);
+    assert_eq!(shown, 9);
 }

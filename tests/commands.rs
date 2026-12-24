@@ -3,6 +3,7 @@
 
 mod support;
 
+use dekopon_core::base64::{Engine as _, URL_SAFE_NO_PAD};
 use dekopon_process::{Limits, ShellThreads, TreeContext};
 use dekopon_shell::{
     CapabilityCallResult, CapabilityInvoker, CommandProposal, Interpreter, RunCall, RunResult,
@@ -16,7 +17,9 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use support::{Answer, Lab, Ran, Seen, executed, refused};
+use support::{
+    Answer, BRIEF, BUYER, Lab, Ran, SELLER, Seen, UNGRANTED, executed, login_token, refused,
+};
 
 const BUDGET: &str =
     r#"{"memoryMiB":2304,"memoryInUseMiB":1152,"sessionsInUse":1,"maxSessions":2}"#;
@@ -667,6 +670,78 @@ async fn a_login_the_caller_may_not_use_reaches_no_runner() {
     let lab = answering(200, executed(0, "", "")).await;
     let ran = lab.run("ssh --secret drn:secret:vm/other qa -- true").await;
     assert_ne!(ran.status, 0);
+    assert!(lab.lines().is_empty());
+}
+
+fn starting_with(logins: &[(&str, &str)]) -> String {
+    let logins: String = logins
+        .iter()
+        .map(|(slot, login)| format!("--precondition {slot}={login} "))
+        .collect();
+    format!("ssh --secret drn:secret:vm/token {logins}qa -- browse open https://site.example")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_and_two_logins_reach_the_exec_request_beside_the_runners_bearer() {
+    let lab = answering(200, executed(0, "", "")).await;
+    let cases = [
+        &[("persona", BUYER)][..],
+        &[("persona", BUYER), ("second_persona", SELLER)],
+    ];
+    for logins in cases {
+        let ran = lab.run(&starting_with(logins)).await;
+        assert_ran(&ran, 0, "", "");
+    }
+    // The stub has already refused any request without the runner's bearer.
+    let seen = lab.seen.lock().unwrap();
+    for (seen, logins) in seen.iter().zip(cases) {
+        assert_eq!(seen.line(), "POST /runner/v1/sessions/qa.default/exec");
+        let header = seen
+            .head
+            .lines()
+            .find_map(|line| line.strip_prefix("x-dekopon-vm-precondition: v1."))
+            .unwrap();
+        let sent: Vec<Value> =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
+        assert_eq!(
+            sent.iter()
+                .map(|login| (login["name"].clone(), login["value"].clone()))
+                .collect::<Vec<_>>(),
+            logins
+                .iter()
+                .map(|(slot, login)| (json!(slot), json!(login_token(login))))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
+    let lab = answering(200, executed(0, "", "")).await;
+    let ran = lab
+        .run(&starting_with(&[("persona", BUYER), ("admin", UNGRANTED)]))
+        .await;
+    assert_ne!(ran.status, 0);
+    assert!(
+        ran.stderr
+            .contains("admin: secret-denied (retryable=false)"),
+        "{}",
+        ran.stderr
+    );
+    // stdin is read before the request goes, and this one is slower than the login lasts.
+    let ran = lab
+        .run_slowly(
+            &starting_with(&[("persona", BRIEF)]),
+            Duration::from_secs(3),
+        )
+        .await;
+    assert_ne!(ran.status, 0);
+    assert!(
+        ran.stderr
+            .contains("persona: login expired before exec (retryable=true)"),
+        "{}",
+        ran.stderr
+    );
     assert!(lab.lines().is_empty());
 }
 

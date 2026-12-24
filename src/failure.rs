@@ -5,7 +5,7 @@ use crate::copy::LIMIT;
 use dekopon_provider_sdk::asset::AssetError;
 use dekopon_provider_sdk::provider::endpoint::InvalidBase;
 use dekopon_provider_sdk::provider::workspace::{Failure as Cause, QuotaRefusal, StorageError};
-use dekopon_provider_sdk::provider::{Code, Failure, HttpBuildError, HttpError};
+use dekopon_provider_sdk::provider::{Code, Failure, HttpBuildError, HttpError, HttpErrorCode};
 use serde::Deserialize;
 use std::fmt;
 use std::num::NonZeroU8;
@@ -104,6 +104,11 @@ impl fmt::Display for VmError {
             Self::Json(cause) => write!(f, "ssh: the runner's answer makes no sense here: {cause}"),
             Self::Base(cause) => write!(f, "ssh: the operator's baseUrl is wrong: {cause}"),
             Self::Request(cause) => write!(f, "ssh: {cause}"),
+            // The host's own reason, such as an expired login's slot.
+            Self::Http(HttpError {
+                code: HttpErrorCode::Denied,
+                message,
+            }) => write!(f, "ssh: the broker did not send the request: {message}"),
             Self::Http(cause) => write!(f, "ssh: the runner was not reached or did not answer: {cause}"),
             Self::Unauthorized { reason } => write!(
                 f,

@@ -87,6 +87,21 @@ A login travels beside the input as `secretUse.httpBearer`; the provider sees ne
 an Authorization header. The broker needs a Cedar `secret.use` grant and a binding in its private
 secret map. Without `--secret DRN` it uses the agent's `agents.<agent>.credentials.vm`.
 
+`--precondition SLOT=DRN` starts the VM with a login at `/run/preconditions/SLOT`:
+
+```text
+ssh --secret drn:secret:vm/runner --precondition persona=drn:secret:site/buyer qa -- browse open https://site.example
+```
+
+It goes only with a command, repeats for another slot and needs `--secret` with the runner's secret.
+The slots and DRNs travel as `secretUse.vmPreconditions`, never in the input. The broker signs each
+login and adds it to the request, so the provider never sees one. For each login, the operator lists
+its DRN under `agents.<agent>.credentials.vm.pick`, binds it to `vm.exec` with sink `vmPrecondition`,
+`POST`, the runner's host, its `/v1/sessions` path prefix and one injection, and permits `secret.use`
+on it where `context.sink == "vmPrecondition"`. The runner's secret is listed too, as the default or
+a pick. A refused login names its slot, and no request reaches vm-runner. When vm-runner answers
+`precondition_failed`, `ssh` prints a line for each slot.
+
 ## Build and checks
 
 Rust and wasm-tools versions follow the pinned shared provider-workflows v4 scaffold.
