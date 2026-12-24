@@ -47,7 +47,8 @@ Exit status, besides the command's own:
   255  ssh itself failed, and says how
   2    a mistake in the command line
 
-`ssh VM -- browse --help` lists the browser's commands. `scp --help` copies files.
+The `vm` skill lists the browser's commands, so start no VM just to look them up.
+`scp --help` copies files.
 --secret DRN picks a login for the runner; leave it out to use the broker's default.
 
 --precondition SLOT=DRN starts the VM with a login at /run/preconditions/SLOT, or
