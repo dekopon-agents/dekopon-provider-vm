@@ -1,6 +1,6 @@
 //! `ssh --list`, `--stop` and `--close`.
 
-use crate::failure::VmError;
+use crate::failure::{Doing, VmError};
 use crate::vm::{Runner, VmName, json, shown, unexpected, vm_shown};
 use dekopon_provider_sdk::provider::method;
 use serde::Deserialize;
@@ -58,7 +58,7 @@ struct Budget {
 
 /// The table of the caller's VMs, with the budget under it.
 pub(crate) fn list(runner: &Runner) -> Result<String, VmError> {
-    let response = runner.send(runner.request(method::GET, "/v1/sessions")?)?;
+    let response = runner.send(runner.request(method::GET, "/v1/sessions")?, Doing::Session)?;
     Ok(table(&json(&response)?))
 }
 
@@ -158,7 +158,7 @@ enum CloseCode {
 /// Ends the VM and keeps its files.
 pub(crate) fn stop(runner: &Runner, vm: &VmName) -> Result<String, VmError> {
     let route = format!("{}/stop", vm.route());
-    let response = runner.send(runner.request(method::POST, &route)?)?;
+    let response = runner.send(runner.request(method::POST, &route)?, Doing::Session)?;
     if response.status == 204 {
         return Ok(format!(
             "{vm} is stopped and its files are kept. Its next command starts it again.\n"
@@ -166,18 +166,18 @@ pub(crate) fn stop(runner: &Runner, vm: &VmName) -> Result<String, VmError> {
     }
     Err(match serde_json::from_slice(&response.body) {
         Ok(StopRefusal { message }) => VmError::Session(vm_shown(&message, vm)),
-        Err(_) => unexpected(response.status, &response.body),
+        Err(_) => unexpected(response.status, &response.body, Doing::Session),
     })
 }
 
 /// Ends the VM and deletes its files.
 pub(crate) fn close(runner: &Runner, vm: &VmName) -> Result<String, VmError> {
-    let response = runner.send(runner.request(method::DELETE, &vm.route())?)?;
+    let response = runner.send(runner.request(method::DELETE, &vm.route())?, Doing::Session)?;
     if response.status == 204 {
         return Ok(format!("{vm} is closed and its files are deleted.\n"));
     }
     let Ok(CloseRefusal { error }) = serde_json::from_slice(&response.body) else {
-        return Err(unexpected(response.status, &response.body));
+        return Err(unexpected(response.status, &response.body, Doing::Session));
     };
     Err(VmError::Session(match error {
         CloseCode::UnknownSession => format!("you have no VM named {vm}; `ssh --list` shows yours"),

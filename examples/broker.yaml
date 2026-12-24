@@ -65,7 +65,7 @@ capabilities:
       vm.exec: {}
       # A workspace file counts against maxRequestBytes; a chat file is streamed and does not.
       # Without a workspace, leave out both storage grants and set providerSettings.vm.workspace
-      # to false.
+      # to false. With one, the broker refuses every ssh and scp from a caller outside a chat.
       vm.copy-in:
         constraints:
           storage: {interface: workspace, access: read-write, scope: shared-conversation}

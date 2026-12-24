@@ -38,6 +38,9 @@ An attached `.mp4`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.txt`, `.csv`, `.md`, `.js
 | 128 and the signal | a signal ended the command: 137 when it was killed |
 | 255 | `ssh` or `scp` itself failed and says how, or the command exited 255 |
 
+When the answer is lost, for example because the runner was restarted, the message says that the command
+may have run or that the file may have been copied. Look before repeating it.
+
 The runner's own sentences reach the caller, with the VM's name written as `ssh` takes it. The runner
 gives at most 64 KiB of stdout, and `ssh` says on stderr when that was cut. The broker passes on
 1 KiB of stderr, so `ssh` keeps its end. All of it is untrusted.
@@ -81,6 +84,9 @@ Limits:
 - `vm.copy-out`'s `maxResponseBytes` should let the runner's largest file through, or a file that is
   too large fails with the broker's words instead of its size.
 - Both copies need read-write workspace storage. `vm.copy-out` also needs `asset.attach`.
+- With a storage grant on either copy, the broker answers every `ssh` and `scp` from a caller outside a
+  chat with 127, `ssh --list` too. Where such callers need `ssh`, leave out both storage grants and set
+  `workspace` to false.
 - The secret bindings of both copies need `allowQuery: true`, because the file's path is in the query.
 
 A login travels beside the input as `secretUse.httpBearer`; the provider sees neither the token nor

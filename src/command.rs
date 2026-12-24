@@ -31,7 +31,7 @@ ssh: run commands in your own small VMs (a command word, not SSH transport).
   ssh --close qa/buyer              end the VM, delete its files
 
 A VM is PROFILE or PROFILE/LABEL. Your instructions name the profiles. Each label
-is a VM of its own, with its own files and browser; PROFILE alone is one too.
+is a VM of its own, with its own files and browser; PROFILE alone is PROFILE/default.
 
 ssh waits, prints the command's own output and exits with its status. A command
 may take 240 seconds, a start included; --timeout SECONDS shortens that. For longer
@@ -281,10 +281,11 @@ fn scp(argv: &[String]) -> Result<Parsed, Refusal> {
             copy_in(from, vm, path)
         }
         (Some(End::File(from)), Some(End::Vm(vm, path)), None) => {
-            let path = if is_directory(&path) {
-                format!("{}{}", path.trim_start_matches('.'), file_name(&from))
-            } else {
-                path
+            let name = file_name(&from);
+            let path = match path.as_str() {
+                "." => name.to_owned(),
+                directory if is_directory(directory) => format!("{directory}{name}"),
+                _ => path,
             };
             copy_in(from, vm, path)
         }

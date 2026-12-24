@@ -131,15 +131,24 @@ pub struct Answer {
     headers: Vec<(&'static str, String)>,
     length: Option<usize>,
     body: Vec<u8>,
+    /// The connection closes with no answer, as when the runner is restarted.
+    lost: bool,
 }
 
 impl Answer {
+    pub fn lost() -> Self {
+        Self {
+            lost: true,
+            ..Self::empty()
+        }
+    }
     pub fn json(status: u16, body: Value) -> Self {
         Self {
             status,
             headers: vec![("content-type", "application/json; charset=utf-8".into())],
             length: None,
             body: body.to_string().into_bytes(),
+            lost: false,
         }
     }
     pub fn empty() -> Self {
@@ -148,6 +157,7 @@ impl Answer {
             headers: Vec::new(),
             length: None,
             body: Vec::new(),
+            lost: false,
         }
     }
     pub fn file(bytes: &[u8]) -> Self {
@@ -160,6 +170,7 @@ impl Answer {
             ],
             length: None,
             body: bytes.to_vec(),
+            lost: false,
         }
     }
     /// Says it has `length` bytes and sends what it has.
@@ -172,6 +183,9 @@ impl Answer {
         self
     }
     fn write(&self, stream: &mut TcpStream) {
+        if self.lost {
+            return;
+        }
         let mut head = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", self.status);
         for (name, value) in &self.headers {
             head.push_str(&format!("{name}: {value}\r\n"));
@@ -288,6 +302,8 @@ impl Lab {
         let example: Value = serde_yaml_ng::from_str(EXAMPLE).unwrap();
         let mut provider_settings = json!({"baseUrl": format!("http://{authority}/runner/")});
         merge(&mut provider_settings, &settings);
+        // As the example says for a deployment without a workspace.
+        let workspace = settings["workspace"] != json!(false);
         let limits = &example["hostLimits"];
         // Two that store the same component at once fail.
         static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -300,7 +316,9 @@ impl Lab {
                 max_http_response_bytes: limits["maxHttpResponseBytes"].as_u64().unwrap(),
                 ..BrokerHostLimits::default()
             },
-            Some(StorageHost::open(path.join("storage"), storage_limits(&example)).unwrap()),
+            workspace.then(|| {
+                StorageHost::open(path.join("storage"), storage_limits(&example)).unwrap()
+            }),
             &BrokerHostOptions {
                 // Compiling the component takes most of a test's time; it is stored by its hash.
                 cwasm_dir: Some(concat!(env!("CARGO_TARGET_TMPDIR"), "/cwasm").into()),
@@ -336,6 +354,9 @@ impl Lab {
             let own = &vm["capabilities"][capability.id.as_str()];
             assert!(own.is_object(), "the example has no {}", capability.id);
             merge(&mut constraints, &own["constraints"]);
+            if !workspace {
+                constraints.as_object_mut().unwrap().remove("storage");
+            }
             constraints["http"]["allowedHosts"] = json!([authority]);
             constraints["http"]["allowPlaintextLoopback"] = json!(true);
             (

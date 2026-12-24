@@ -11,8 +11,8 @@ its first command. The examples use the broker's default login. If your instruct
 another, add `--secret DRN` to any form.
 
 A VM is named `PROFILE` or `PROFILE/LABEL`. Your instructions name the profiles you may start.
-You choose the label: one each for work that must not share files or a browser. The name is the
-same in every form.
+You choose the label: one each for work that must not share files or a browser. `PROFILE` alone is
+the VM `PROFILE/default`. The name is the same in every form.
 
 ```text
 ssh PROFILE/buyer -- uname -a
@@ -129,7 +129,7 @@ says so and the VM runs on. `--close` ends a VM and deletes its files. Do that w
 | 75 | No room for another VM. The message names yours and their idle times: stop or close one, then run the command again. |
 | 124 | The time limit ended the command. |
 | 137 | The command was killed, for example because the VM ran out of memory. |
-| 255 | `ssh` or `scp` itself failed. The message says why. If it says the command may have run, look before you run it again. |
+| 255 | `ssh` or `scp` itself failed. The message says why. If it says the command may have run or the file may have been copied, look before you repeat it. |
 | other | The command's own status. |
 
 ## Limits

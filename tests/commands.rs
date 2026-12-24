@@ -267,10 +267,20 @@ async fn a_long_stderr_keeps_its_end_and_says_how_to_get_the_rest() {
 async fn a_refusal_for_room_names_the_callers_vms_and_exits_75() {
     let message = "This machine's VMs may use 2304 MiB and 2304 are in use; this one needs 1152. Yours: travel.buyer, idle 12 min; travel.default, idle 3 min. Close travel.buyer, or expect room in about 18 min if idle VMs stay idle.";
     let lab = answering(400, refused("quota", message)).await;
-    let told = "ssh: This machine's VMs may use 2304 MiB and 2304 are in use; this one needs 1152. Yours: travel/buyer, idle 12 min; travel, idle 3 min. Close travel/buyer, or expect room in about 18 min if idle VMs stay idle.";
-    assert_ran(&lab.run("ssh qa -- true").await, 75, "", told);
+    let told = "This machine's VMs may use 2304 MiB and 2304 are in use; this one needs 1152. Yours: travel/buyer, idle 12 min; travel, idle 3 min. Close travel/buyer, or expect room in about 18 min if idle VMs stay idle.";
+    assert_ran(
+        &lab.run("ssh qa -- true").await,
+        75,
+        "",
+        &format!("ssh: {told}"),
+    );
     let lab = lab.chat("text/csv", b"a");
-    assert_ran(&lab.run("scp chat-asset:1 qa:a.csv").await, 75, "", told);
+    assert_ran(
+        &lab.run("scp chat-asset:1 qa:a.csv").await,
+        75,
+        "",
+        &format!("scp: {told}"),
+    );
     assert_eq!(lab.lines().len(), 2, "nothing is tried again");
 }
 
@@ -313,7 +323,12 @@ async fn what_did_not_run_says_why_in_the_runners_words() {
         (
             502,
             json!("bad gateway"),
-            "ssh: the runner answered 502: \"bad gateway\"",
+            "ssh: the command may have run: the runner answered 502: \"bad gateway\"",
+        ),
+        (
+            413,
+            json!("too large"),
+            "ssh: the runner answered 413: \"too large\"",
         ),
     ] {
         *slot.lock().unwrap() = (status, answer);
@@ -321,6 +336,82 @@ async fn what_did_not_run_says_why_in_the_runners_words() {
         sent += 1;
         assert_eq!(lab.lines().len(), sent, "nothing is tried again");
     }
+}
+
+/// A runner that is restarted drops its connections, and the command may have done its work by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_says_what_may_have_happened_and_only_then() {
+    for answer in [Answer::lost as fn() -> Answer, || {
+        Answer::json(200, executed(0, "half", "")).claiming(400)
+    }] {
+        let lab = Lab::new(move |_| answer()).await.chat("text/csv", b"a");
+        for (line, stderr) in [
+            (
+                "ssh qa -- browse click button Pay",
+                "ssh: the command may have run: the runner's answer did not arrive (protocol: HTTP transport failed); look before you repeat it",
+            ),
+            (
+                "scp chat-asset:1 qa:a.csv",
+                "scp: the file may have been copied: the runner's answer did not arrive (protocol: HTTP transport failed); look before you repeat it",
+            ),
+            (
+                "scp qa:a.csv",
+                "scp: the runner's answer did not arrive: protocol: HTTP transport failed",
+            ),
+            (
+                "ssh --list",
+                "ssh: the runner's answer did not arrive: protocol: HTTP transport failed",
+            ),
+        ] {
+            assert_ran(&lab.run(line).await, 255, "", stderr);
+        }
+        assert_eq!(lab.lines().len(), 4, "nothing is tried again");
+    }
+
+    // Nothing listens there any more, so nothing can have run.
+    let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+    let authority = gone.local_addr().unwrap().to_string();
+    drop(gone);
+    let lab = Lab::against(&authority, json!({}), Arc::default())
+        .await
+        .chat("text/csv", b"a");
+    for (line, word) in [
+        ("ssh qa -- true", "ssh"),
+        ("scp chat-asset:1 qa:a.csv", "scp"),
+        ("ssh --list", "ssh"),
+    ] {
+        let told =
+            format!("{word}: the request did not reach the runner: connect: HTTP transport failed");
+        assert_ran(&lab.run(line).await, 255, "", &told);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_into_a_directory_stays_in_that_directory() {
+    let lab = Lab::new(|seen| match seen.method.as_str() {
+        "GET" => Answer::file(b"clip"),
+        _ => Answer::empty(),
+    })
+    .await;
+    lab.run("scp qa:clip.mp4 .").await;
+    let cases = [
+        ("", "clip.mp4"),
+        (".", "clip.mp4"),
+        ("./", "./clip.mp4"),
+        ("./artifacts/", "./artifacts/clip.mp4"),
+        ("../", "../clip.mp4"),
+        (".config/", ".config/clip.mp4"),
+        ("/artifacts/", "/artifacts/clip.mp4"),
+        ("/", "/clip.mp4"),
+    ];
+    for (directory, _) in cases {
+        let ran = lab.run(&format!("scp clip.mp4 qa:{directory}")).await;
+        assert_eq!(ran.status, 0, "{directory}: {}", ran.stderr);
+    }
+    assert_eq!(
+        lab.lines()[1..],
+        cases.map(|(_, path)| format!("PUT /runner/v1/sessions/qa.default/files?path={path}"))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -496,16 +587,16 @@ async fn a_copy_that_went_wrong_leaves_nothing_behind() {
                     json!({"entries":[{"name":"a","type":"file","bytes":1}]}),
                 )
             },
-            "scp: /artifacts/a.png is a directory; scp copies one file. `ssh qa -- ls /artifacts/a.png` lists it",
+            "scp: /artifacts/a.png is a directory; scp copies one file. `ssh qa -- ls '/artifacts/a.png'` lists it",
         ),
         (
             || {
                 Answer::json(
                     404,
-                    refused("not_found", "There is no /artifacts/a.png in qa.default."),
+                    refused("not_found", "There is no qa.default.png in qa.default."),
                 )
             },
-            "scp: not copied: There is no /artifacts/a.png in qa.",
+            "scp: not copied: There is no qa.default.png in qa.",
         ),
     ] {
         let lab = Lab::new(move |_| answer()).await;
@@ -818,7 +909,8 @@ impl CapabilityInvoker for Shell {
             .block_on(self.lab.call(&call.word, &argv, stdin, stdout, None));
         assert_eq!(ran.stdout, "", "a page or a refusal of the grammar");
         RunResult::Returned(match NonZeroU8::new(ran.status) {
-            None => CapabilityCallResult::Succeeded,
+            None if ran.stderr.is_empty() => CapabilityCallResult::Succeeded,
+            None => CapabilityCallResult::SucceededWithStderr(ran.stderr),
             Some(status) => CapabilityCallResult::Exited {
                 status,
                 stderr: ran.stderr,
@@ -840,6 +932,7 @@ async fn a_script_branches_on_the_commands_status_and_pipes_its_output() {
             match request["argv"][0].as_str().unwrap() {
                 "false" => executed(1, "", ""),
                 "cat" => executed(0, request["stdin"].as_str().unwrap(), ""),
+                "warn" => executed(0, "", "careful\n"),
                 other => panic!("the VM has no {other}"),
             },
         )
@@ -852,6 +945,7 @@ async fn a_script_branches_on_the_commands_status_and_pipes_its_output() {
         [
             "ssh a -- false || echo no",
             "printf 'b\\na\\n' | ssh a -- cat | sort",
+            "ssh a -- warn && echo yes",
         ]
         .map(|script| {
             Interpreter::new(Limits::default(), threads.clone())
@@ -864,4 +958,5 @@ async fn a_script_branches_on_the_commands_status_and_pipes_its_output() {
     // The blank line is the empty stderr of `false`, which the SDK ends with a newline.
     assert_eq!(outputs[0].trim_start_matches('\n'), "no");
     assert_eq!(outputs[1], "a\nb");
+    assert_eq!(outputs[2], "careful\nyes");
 }

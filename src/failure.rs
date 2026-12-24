@@ -16,11 +16,52 @@ const FAILED: u8 = 255;
 /// Exit status when there is no room for the VM: `EX_TEMPFAIL` of sysexits.
 const NO_ROOM: u8 = 75;
 
-/// What the runner was asked to do with a VM.
+/// What the runner was asked to do.
 #[derive(Clone, Copy, Debug)]
 pub enum Doing {
     Run,
-    Copy,
+    CopyIn,
+    CopyOut,
+    /// A listing, a stop or a close.
+    Session,
+}
+
+impl Doing {
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Run | Self::Session => "ssh",
+            Self::CopyIn | Self::CopyOut => "scp",
+        }
+    }
+
+    /// What to say when it may have happened though no answer says so. `None` where doing it
+    /// again does no harm.
+    const fn unsure(self) -> Option<&'static str> {
+        match self {
+            Self::Run => Some("the command may have run"),
+            Self::CopyIn => Some("the file may have been copied"),
+            Self::CopyOut | Self::Session => None,
+        }
+    }
+}
+
+/// Whether the runner can have the request although the broker got no answer.
+const fn may_have_arrived(code: HttpErrorCode) -> bool {
+    match code {
+        HttpErrorCode::Timeout
+        | HttpErrorCode::Protocol
+        | HttpErrorCode::ResponseTooLarge
+        | HttpErrorCode::Internal => true,
+        HttpErrorCode::InvalidMethod
+        | HttpErrorCode::InvalidUri
+        | HttpErrorCode::InvalidHeader
+        | HttpErrorCode::RequestTooLarge
+        | HttpErrorCode::Denied
+        | HttpErrorCode::HostCallLimit
+        | HttpErrorCode::Dns
+        | HttpErrorCode::Connect
+        | HttpErrorCode::Tls => false,
+    }
 }
 
 /// A login a VM's profile needs and did not get.
@@ -42,28 +83,37 @@ pub enum VmError {
     Json(serde_json::Error),
     Base(InvalidBase),
     Request(HttpBuildError),
-    /// The broker could not carry the request.
-    Http(HttpError),
+    /// The broker could not carry the request, or got no answer to it.
+    Http {
+        doing: Doing,
+        cause: HttpError,
+    },
     /// The runner refused the login the broker sent.
     Unauthorized {
+        doing: Doing,
         reason: String,
     },
     /// The memory, the caller's own limit or the disks are full.
-    NoRoom(String),
+    NoRoom {
+        doing: Doing,
+        message: String,
+    },
     Refused {
         doing: Doing,
         reason: String,
         message: Option<String>,
         unmet: Vec<Unmet>,
     },
-    /// The answer was lost after the command or the file was sent.
+    /// The runner says that it doesn't know how the command or the copy ended.
     Unknown {
         doing: Doing,
         message: String,
     },
     /// A listing, a stop or a close the runner refused.
     Session(String),
+    /// An answer outside the runner's contract.
     Unexpected {
+        doing: Doing,
         status: u16,
         body: String,
     },
@@ -105,16 +155,38 @@ impl fmt::Display for VmError {
             Self::Base(cause) => write!(f, "ssh: the operator's baseUrl is wrong: {cause}"),
             Self::Request(cause) => write!(f, "ssh: {cause}"),
             // The host's own reason, such as an expired login's slot.
-            Self::Http(HttpError {
-                code: HttpErrorCode::Denied,
-                message,
-            }) => write!(f, "ssh: the broker did not send the request: {message}"),
-            Self::Http(cause) => write!(f, "ssh: the runner was not reached or did not answer: {cause}"),
-            Self::Unauthorized { reason } => write!(
+            Self::Http {
+                doing,
+                cause:
+                    HttpError {
+                        code: HttpErrorCode::Denied,
+                        message,
+                    },
+            } => write!(
                 f,
-                "ssh: the runner refused the login ({reason}); the operator has to fix it"
+                "{}: the broker did not send the request: {message}",
+                doing.word()
             ),
-            Self::NoRoom(message) | Self::Session(message) => write!(f, "ssh: {message}"),
+            Self::Http { doing, cause } => {
+                let word = doing.word();
+                match doing.unsure() {
+                    _ if !may_have_arrived(cause.code) => {
+                        write!(f, "{word}: the request did not reach the runner: {cause}")
+                    }
+                    Some(unsure) => write!(
+                        f,
+                        "{word}: {unsure}: the runner's answer did not arrive ({cause}); look before you repeat it"
+                    ),
+                    None => write!(f, "{word}: the runner's answer did not arrive: {cause}"),
+                }
+            }
+            Self::Unauthorized { doing, reason } => write!(
+                f,
+                "{}: the runner refused the login ({reason}); the operator has to fix it",
+                doing.word()
+            ),
+            Self::NoRoom { doing, message } => write!(f, "{}: {message}", doing.word()),
+            Self::Session(message) => write!(f, "ssh: {message}"),
             Self::Refused {
                 doing,
                 reason,
@@ -122,8 +194,8 @@ impl fmt::Display for VmError {
                 unmet,
             } => {
                 f.write_str(match doing {
-                    Doing::Run => "ssh: not run: ",
-                    Doing::Copy => "scp: not copied: ",
+                    Doing::Run | Doing::Session => "ssh: not run: ",
+                    Doing::CopyIn | Doing::CopyOut => "scp: not copied: ",
                 })?;
                 match message {
                     Some(message) => f.write_str(message)?,
@@ -140,12 +212,23 @@ impl fmt::Display for VmError {
                 }
                 Ok(())
             }
-            Self::Unknown { doing, message } => match doing {
-                Doing::Run => write!(f, "ssh: the command may have run: {message}"),
-                Doing::Copy => write!(f, "scp: the file may have been copied: {message}"),
+            Self::Unknown { doing, message } => match doing.unsure() {
+                Some(unsure) => write!(f, "{}: {unsure}: {message}", doing.word()),
+                None => write!(f, "{}: {message}", doing.word()),
             },
-            Self::Unexpected { status, body } => {
-                write!(f, "ssh: the runner answered {status}")?;
+            Self::Unexpected {
+                doing,
+                status,
+                body,
+            } => {
+                write!(f, "{}: ", doing.word())?;
+                // A 4xx refuses. Anything else, such as a proxy's 502, can follow a command that ran.
+                if let Some(unsure) = doing.unsure()
+                    && !(400..500).contains(status)
+                {
+                    write!(f, "{unsure}: ")?;
+                }
+                write!(f, "the runner answered {status}")?;
                 if body.trim().is_empty() {
                     Ok(())
                 } else {
@@ -194,7 +277,8 @@ impl fmt::Display for VmError {
             ),
             Self::Directory { vm, path } => write!(
                 f,
-                "scp: {path} is a directory; scp copies one file. `ssh {vm} -- ls {path}` lists it"
+                "scp: {path} is a directory; scp copies one file. `ssh {vm} -- ls '{}'` lists it",
+                path.replace('\'', r"'\''")
             ),
             Self::Damaged => f.write_str(
                 "scp: the file arrived damaged and was thrown away; run the same scp again",
@@ -219,9 +303,9 @@ impl Failure for VmError {
             }
             Self::Base(_) => failed("invalid-settings"),
             Self::Request(_) => failed("invalid-request"),
-            Self::Http(_) => failed("vm-unreachable"),
+            Self::Http { .. } => failed("vm-unreachable"),
             Self::Unauthorized { .. } => failed("vm-unauthorized"),
-            Self::NoRoom(_) => Code::new("vm-no-room").exiting(NO_ROOM),
+            Self::NoRoom { .. } => Code::new("vm-no-room").exiting(NO_ROOM),
             Self::Refused { .. } => failed("vm-refused"),
             Self::Unknown { .. } => failed("vm-unknown"),
             Self::Session(_) => failed("vm-session"),

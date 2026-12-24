@@ -93,9 +93,12 @@ pub(crate) fn copy_in(
         let file = read(here.workspace()?, from)?;
         runner.http.stream(request(vec![Part::literal(file)])?)
     }
-    .map_err(VmError::Http)?;
+    .map_err(|cause| VmError::Http {
+        doing: Doing::CopyIn,
+        cause,
+    })?;
     if response.status != 204 {
-        return Err(refused(&response, vm));
+        return Err(refused(&response, vm, Doing::CopyIn));
     }
     Ok(format!("copied {from} to {vm}:{path}\n"))
 }
@@ -142,9 +145,12 @@ pub(crate) fn copy_out(
             headers: request.headers,
             body: Vec::new(),
         })
-        .map_err(VmError::Http)?;
+        .map_err(|cause| VmError::Http {
+            doing: Doing::CopyOut,
+            cause,
+        })?;
     if response.status != 200 {
-        return Err(refused(&response, vm));
+        return Err(refused(&response, vm, Doing::CopyOut));
     }
     // A directory answers with its listing; a file is an octet stream whatever it holds.
     if header(&response, "content-type").is_some_and(|kind| kind.starts_with("application/json")) {
@@ -158,6 +164,7 @@ pub(crate) fn copy_out(
         header(&response, "sha256"),
     ) else {
         return Err(VmError::Unexpected {
+            doing: Doing::CopyOut,
             status: response.status,
             body: "a file without its length and SHA-256".to_owned(),
         });
@@ -279,12 +286,12 @@ fn header<'a>(response: &'a StreamedResponse, name: &str) -> Option<&'a str> {
         .and_then(|header| std::str::from_utf8(&header.value).ok())
 }
 
-fn refused(response: &StreamedResponse, vm: &VmName) -> VmError {
+fn refused(response: &StreamedResponse, vm: &VmName, doing: Doing) -> VmError {
     let mut body = vec![0; CHUNK];
     let mut length = 0;
     loop {
         match response.body.read(&mut body[length..]) {
-            Ok(0) => return refusal(response.status, &body[..length], vm, Doing::Copy),
+            Ok(0) => return refusal(response.status, &body[..length], vm, doing),
             Ok(read) => length += read,
             Err(cause) => return VmError::Asset(cause),
         }
