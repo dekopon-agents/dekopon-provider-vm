@@ -4,7 +4,7 @@ Dekopon 0.123+ Wasm provider for vm-runner Firecracker jails. `ssh` is a command
 not an SSH transport. The broker owns HTTP, credentials and authorization.
 
 ```text
-ssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...
+ssh [--session NAME] [--secret DRN [--precondition SLOT=DRN]...] [--timeout SECONDS] PROFILE -- ARGV...
 ssh --job JOBID [--wait SECONDS] [--secret DRN]
 ssh --cancel JOBID [--secret DRN]
 ssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]
@@ -25,7 +25,8 @@ Run `ssh PROFILE -- browse --help` for the jail's browser commands. NAME and PRO
 match `^[a-z0-9][a-z0-9-]{0,62}$`. Arguments after `--` are literal argv, not a shell
 script; stdin passes through to exec. At most 70 argv entries and 24,576 aggregate
 UTF-8 bytes across argv and stdin. Malformed forms render fixed stderr at exit 2;
-help renders stdout at exit 0. Options take separate values, at most once.
+help renders stdout at exit 0. Options take separate values, at most once, except
+`--precondition`, which repeats.
 
 | Capability | Effect / risk | HTTP sequence |
 |---|---|---|
@@ -41,9 +42,26 @@ Exec proposes `{profile,name,argv,stdinPiped?,stdinBudget?,deadlineMs}`; `stdinB
 Schemas are closed. Secret DRNs travel only beside input as
 `secretUse.httpBearer`: neither token nor Authorization header is available to the
 provider. The broker requires both a Cedar `secret.use` grant and a private-map binding.
-Omit `--secret` when the broker supplies `defaultSecretUse`. The broker can select
-the agent's binding through `agents.<agent>.secrets`. To select a secret explicitly,
-pass its authorized public DRN with `--secret`.
+Omit `--secret` when the broker gives the agent a default: `defaultSecretUse` before
+Dekopon 0.128.0, `agents.<agent>.credentials.vm.default` from it. To select a secret
+explicitly, pass its authorized public DRN with `--secret`.
+
+`--precondition SLOT=DRN` starts the VM with a login at `/run/preconditions/SLOT`:
+
+```text
+ssh --secret drn:secret:vm/runner --precondition persona=drn:secret:site/buyer qa -- browse open https://site.example
+```
+
+It needs a Dekopon broker 0.128.0 or newer and a vm-runner that answers
+`precondition_failed`. It goes only with a command and needs `--secret` with the
+runner's secret. The slots and DRNs travel as `secretUse.vmPreconditions`, never in the
+input. The broker signs each login and adds it to the exec request, so the provider
+never sees one. For each login, the operator lists its DRN under
+`agents.<agent>.credentials.vm.pick`, binds it to `vm.exec` with sink `vmPrecondition`,
+`POST`, the runner's host, its `/v1/sessions` path prefix and one injection, and permits
+`secret.use` on it where `context.sink == "vmPrecondition"`. The runner's secret is
+listed too, as the default or a pick. A refused login names its slot, and no request
+reaches vm-runner. vm-runner's own `precondition_failed` answer passes through whole.
 
 Owner `providerSettings.vm.baseUrl` is required (for example
 `https://vm-runner.example:8443`). Missing or malformed settings
@@ -93,7 +111,9 @@ The capability then also needs the asset grant and an HTTP
 `maxResponseBytes` above 8 MiB. Lists return server JSON unchanged.
 Other statuses produce fixed `vm-unauthorized`, `vm-conflict`, `vm-quota`,
 `vm-bad-request`, `vm-unavailable` or `vm-failed` errors. Transport failures use the
-broker HTTP error codes. A quota refusal with counts tells the caller how many
+broker HTTP error codes. When the host refuses a command's request, its reason follows
+the code, for example `http-denied: persona: login expired before exec (retryable=true)`.
+A quota refusal with counts tells the caller how many
 sessions are in use and to close another host. Close refusals use
 `vm-unknown-session`, `vm-session-delete-failed`, or `vm-session-delete-timeout`.
 All returned content is untrusted.
