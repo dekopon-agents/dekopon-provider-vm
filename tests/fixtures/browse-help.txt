@@ -1,0 +1,43 @@
+browse: a browser that stays open for the life of the jail.
+
+browse [--tab NAME] open URL  go to URL in the selected page
+browse open --tab URL      open a new unnamed tab and select it for unqualified calls
+browse snapshot            URL, title and the accessibility tree (roles and names)
+browse click ROLE NAME     click by role and accessible name, e.g. click button "Search"
+browse click --text TEXT   click the first element showing TEXT
+browse fill LABEL VALUE    fill a field found by label, placeholder or name
+browse press KEY           press a key in the focused element, e.g. Enter, Tab, ArrowDown
+browse text [SELECTOR]     visible text of the page or of SELECTOR
+browse eval JS             evaluate an expression in the page and print the JSON result
+browse wait MS             wait MS milliseconds (at most 20000)
+browse shot NAME           screenshot to /artifacts/NAME; adds .png unless .png/.jpg/.jpeg (case-insensitive)
+browse record NAME [--seconds N | N]  current tab for 1–30 seconds (default 10)
+browse record start NAME [--max-seconds N]  follow browse in the background (default 300, max 900)
+browse record stop NAME    finish and encode, or collect the automatic stop result
+browse tabs | tab N        list numbered and named tabs, or switch the unqualified selection to tab N
+browse reset               stop the browser and delete its profile (cookies, tabs); the next call starts clean
+
+Use browse --tab NAME COMMAND to select or create a named page in the shared browser
+context. NAME is 1–63 letters, digits, dots, underscores or hyphens and starts with
+a letter or digit. Use open --tab URL, tab N and reset without a named selection.
+With no command, commands are read from stdin, one per line (quote arguments with
+spaces), and run in order in one call. Output is capped at ${MAX_OUT} characters per command.
+Page loads are bounded so single commands finish within 25 s; a load that times out still
+reports the page as it stands. Your command is ended at its time limit, at most 240 s: split a
+longer batch.
+One recorder uses scratch disk until stop, the time limit or low space. Encoding may take minutes.
+Note cue times from when start returns. Stop before reset, which closes all pages.
+If your command ends before stop returns, the recorder goes on: run stop again. film does not go
+on: film --help shows how to run a long one.
+  browse record start checkout
+  browse wait 2000
+  browse record stop checkout
+  echo '[{"at":0,"text":"Checkout"}]' > cues.json
+  film checkout.mp4 --cues cues.json --speed 5 --out checkout-5x.mp4
+film --help explains subtitles, clip times and the 7.5 MiB limit.
+Recordings write /artifacts/NAME.mp4 and /artifacts/NAME.png (the first-frame preview).
+Use browse record (record-cdp) for video, not a second browser context, Playwright
+recordVideo, or a screenshot loop: those can exhaust a 512 MiB jail.
+Record NAME has no .mp4 suffix; NAME.mp4 must be a flat file name of at most 128 characters.
+Playwright scripts can attach to the same browser:
+  const b = await chromium.connectOverCDP('${ENDPOINT}'); const page = b.contexts()[0].pages()[0];

@@ -1,228 +1,309 @@
+//! The `ssh` and `scp` argv grammar. `scp` arrives as `ssh` with [`SCP`] in front.
+
+use crate::vm::{self, VmName};
 use crate::{
-    Artifact, ArtifactInput, Cancel, CancelInput, CloseInput, Exec, ExecInput, Job, JobInput,
-    ListInput, SessionClose, SessionList, Vm,
+    CopyIn, CopyInInput, CopyOut, CopyOutInput, Exec, ExecInput, ListInput, SessionClose,
+    SessionList, SessionStop, Vm, VmInput,
 };
 use dekopon_provider_sdk::provider::{Proposal, Usage};
 use dekopon_provider_sdk::{SecretDrn, SecretUseProposal};
+use std::borrow::Cow;
 
-use crate::Operation;
-
+/// The private leading word the `scp` alias adds; a person never types it.
+pub(crate) const SCP: &str = "--scp";
 pub(crate) const MAX_ARGV: usize = 70;
 pub(crate) const MAX_BYTES: usize = 24_576;
-pub(crate) const USAGE: &str = "usage: ssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...\n       ssh --job JOBID [--wait SECONDS] [--secret DRN]\n       ssh --cancel JOBID [--secret DRN]\n       ssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]\n       ssh --list [--secret DRN]\n       ssh --close [--session NAME] [--secret DRN]\ntry 'ssh --help'\n";
-pub(crate) const HELP: &str = "ssh: broker-authorized commands in vm-runner jails (not SSH transport).\n\nssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...\nssh --job JOBID [--wait SECONDS] [--secret DRN]\nssh --cancel JOBID [--secret DRN]\nssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]\nssh --list [--secret DRN]\nssh --close [--session NAME] [--secret DRN]\n\n--list shows the caller's hosts. --close waits until the session's pod is gone.\n--cancel ends one running job and keeps its session, files and browser:\ncancelled ends it; finished means it had already ended (read it with --job);\nvm-unknown-job means no job has that ID; vm-cancel-unsupported means the\nVM's guest cannot end commands yet and the command runs on.\nSession defaults to default; timeout is 1-25 seconds (default 25).\n--wait 1-25 seconds (no default) lets vm-runner hold a running job read until\nthe job finishes or the wait ends; poll with --wait, not sleep.\nNAME and PROFILE: lowercase letters, digits and hyphens, 1-63 characters,\nstarting with a letter or digit. Stdin passes through to exec.\nOmit --secret to use the broker's configured default, or pass a bare drn:secret:<path>.\nThe broker authorizes and injects the Bearer token; this provider never sees it.\nArtifacts return UTF-8 text up to 64 KiB, otherwise metadata only.\n.png/.jpg/.jpeg/.gif attach for inspection; .mp4 attaches for outbound use only.\nA separately authorized `asset send N` delivers an attached asset to chat.\nArtifact reads require a flat name: [A-Za-z0-9][A-Za-z0-9._-]{0,127}.\nCopy other files to a flat name under /artifacts first; listing shows all paths.\nWithout PATH, --artifacts lists the session's artifacts.\njail tools: `browse --help` (run: ssh PROFILE -- browse --help).\n-h, --help prints this help. No retries; poll an unknown outcome with --job.\n";
-const SECRET: &str = "ssh: --secret requires one bare secret DRN\n";
-pub(crate) const ARTIFACT_PATH: &str = "ssh: artifact reads require a flat name; copy the file to a flat name under /artifacts first (e.g. ssh --secret DRN PROFILE -- cp 'dir/a b.png' /artifacts/shot.png)\n";
+/// The runner's own limit, starting included.
+pub(crate) const MAX_SECONDS: u32 = 240;
+pub(crate) const MAX_PATH: usize = 4_096;
 
-pub(crate) fn name(s: &str) -> bool {
-    (1..=63).contains(&s.len())
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-pub(crate) fn job_id(s: &str) -> bool {
-    (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-pub(crate) fn path(s: &str) -> bool {
-    (1..=128).contains(&s.len())
-        && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+const SSH_USAGE: &str = "usage: ssh [--timeout SECONDS] [--secret DRN] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n";
+const SCP_USAGE: &str = "usage: scp [--secret DRN] FILE VM:PATH\n       scp [--secret DRN] VM:PATH [FILE]\nVM is PROFILE or PROFILE/LABEL. Try 'scp --help'.\n";
+
+// An agent's prompt carries each page, cut at 2,048 bytes.
+pub(crate) const SSH_HELP: &str = "\
+ssh: run commands in your own small VMs (a command word, not SSH transport).
+
+  ssh qa/buyer -- browse snapshot   run a command; starts the VM if needed
+  ssh --list                        your VMs, and what's left of the budget
+  ssh --stop qa/buyer               end the VM, keep its files
+  ssh --close qa/buyer              end the VM, delete its files
+
+A VM is PROFILE or PROFILE/LABEL. Your instructions name the profiles. Each label
+is a VM of its own, with its own files and browser; PROFILE alone is one too.
+
+ssh waits, prints the command's own output and exits with its status. A command
+may take 240 seconds, a start included; --timeout SECONDS shortens that. For longer
+work: ssh VM -- sh -c 'setsid -f make > make.log 2>&1', then read make.log.
+You get 64 KiB of stdout and the last 1 KiB of stderr: write more to a file and scp
+it. Words after -- are one argv, not a shell line: use sh -c for pipes and 2>&1.
+Piped stdin goes to the command, up to 24 KiB with the argv; scp takes bigger files.
+
+Exit status, besides the command's own:
+  75   no room for another VM; stop or close one, then run it again
+  124  the time limit ended the command
+  137  it was killed, for example out of memory
+  255  ssh itself failed, and says how
+  2    a mistake in the command line
+
+`ssh VM -- browse --help` lists the browser's commands. `scp --help` copies files.
+--secret DRN picks a login for the runner; leave it out to use the broker's default.
+";
+pub(crate) const SCP_HELP: &str = "\
+scp: copy one file into or out of a VM.
+
+  scp chat-asset:3 qa/buyer:cart.csv         a file from the chat, in
+  scp notes/cart.csv qa/buyer:cart.csv       a workspace file, in
+  scp qa/buyer:/artifacts/checkout.mp4 .     out, to the workspace
+  scp qa/buyer:/artifacts/home.png           out, attached for the chat
+
+A VM is PROFILE or PROFILE/LABEL, as in ssh. PATH may hold spaces if you quote the
+word; without a leading slash it is under /home/jail. A copy replaces a file that is
+there, and the directory must exist. Write ./a:b for a workspace name with a colon.
+
+Attaching doesn't send: `asset send N` does. A file may be 8 MiB. Copying in starts
+the VM if needed. Exit status is 75 when there's no room, 255 when the copy failed.
+--secret DRN picks a login for the runner; leave it out to use the broker's default.
+";
+const SECRET: &str = "ssh: --secret requires one bare secret DRN\n";
+
+type Refusal = Cow<'static, str>;
+
+/// Whether the argv asks for help before any `--`, and which page.
+pub(crate) fn help(argv: &[String]) -> Option<&'static str> {
+    argv.iter()
+        .take_while(|word| *word != "--")
+        .any(|word| word == "-h" || word == "--help")
+        .then(|| {
+            if argv.first().is_some_and(|word| word == SCP) {
+                SCP_HELP
+            } else {
+                SSH_HELP
+            }
+        })
 }
 
 pub(crate) fn propose(argv: &[String], stdin_piped: bool) -> Result<Proposal<Vm>, Usage> {
-    parse(argv, stdin_piped).map_err(Usage::new)
-}
-
-fn parse(argv: &[String], stdin_piped: bool) -> Result<Proposal<Vm>, &'static str> {
-    let argv_bytes = argv
-        .iter()
-        .map(String::len)
-        .try_fold(0usize, usize::checked_add)
-        .ok_or(USAGE)?;
-    if argv.len() > MAX_ARGV || argv_bytes > MAX_BYTES {
-        return Err(USAGE);
+    let (proposal, secret) = match argv.split_first() {
+        Some((first, rest)) if first == SCP => scp(rest),
+        _ => ssh(argv, stdin_piped),
     }
-    let mut index = 0;
-    let mut session = None;
-    let mut secret = None;
-    let mut timeout = None;
-    let mut wait = None;
-    let mut operation = None;
-    let mut job = None;
-    let mut positional = Vec::new();
-    let mut exec = None;
-    while let Some(arg) = argv.get(index) {
-        index += 1;
-        match arg.as_str() {
-            "-h" | "--help" => return Err(HELP),
-            "--" => {
-                exec = Some(&argv[index..]);
-                break;
-            }
-            "--secret" => {
-                if secret.is_some() {
-                    return Err(SECRET);
-                }
-                secret = Some(
-                    take(argv, &mut index)
-                        .map_err(|_| SECRET)?
-                        .parse::<SecretDrn>()
-                        .map_err(|_| SECRET)?,
-                );
-            }
-            "--session" => {
-                if session.is_some() {
-                    return Err(USAGE);
-                }
-                session = Some(take(argv, &mut index)?);
-            }
-            "--timeout" => {
-                if timeout.is_some() {
-                    return Err(USAGE);
-                }
-                timeout = Some(seconds(take(argv, &mut index)?)?);
-            }
-            "--wait" => {
-                if wait.is_some() {
-                    return Err(USAGE);
-                }
-                wait = Some(seconds(take(argv, &mut index)?)?);
-            }
-            "--job" | "--cancel" => {
-                if operation.is_some() {
-                    return Err(USAGE);
-                }
-                operation = Some(if arg == "--job" {
-                    Operation::Job
-                } else {
-                    Operation::Cancel
-                });
-                job = Some(take(argv, &mut index)?);
-            }
-            "--artifacts" => {
-                if operation.is_some() {
-                    return Err(USAGE);
-                }
-                operation = Some(Operation::Artifact);
-            }
-            "--list" | "--close" => {
-                if operation.is_some() {
-                    return Err(USAGE);
-                }
-                operation = Some(if arg == "--list" {
-                    Operation::List
-                } else {
-                    Operation::Close
-                });
-            }
-            s if s.starts_with('-') => {
-                return Err(
-                    if matches!(operation, Some(Operation::Artifact)) && !positional.is_empty() {
-                        ARTIFACT_PATH
-                    } else {
-                        USAGE
-                    },
-                );
-            }
-            s => positional.push(s),
-        }
-    }
-    let op = operation.unwrap_or(Operation::Exec);
-    if wait.is_some() && !matches!(op, Operation::Job) {
-        return Err(USAGE);
-    }
-    let name = session.unwrap_or("default");
-    if !self::name(name) {
-        return Err(USAGE);
-    }
-    let proposal = match op {
-        Operation::Job | Operation::Cancel => {
-            if session.is_some() || timeout.is_some() || exec.is_some() || !positional.is_empty() {
-                return Err(USAGE);
-            }
-            let id = job.filter(|s| job_id(s)).ok_or(USAGE)?;
-            match op {
-                Operation::Job => Proposal::to::<Job>(JobInput {
-                    job_id: id.into(),
-                    wait_seconds: wait,
-                }),
-                Operation::Cancel => Proposal::to::<Cancel>(CancelInput { job_id: id.into() }),
-                _ => return Err(USAGE),
-            }
-        }
-        Operation::List | Operation::Close => {
-            if timeout.is_some() || exec.is_some() || !positional.is_empty() {
-                return Err(USAGE);
-            }
-            match op {
-                Operation::List if session.is_none() => Proposal::to::<SessionList>(ListInput {}),
-                Operation::Close => Proposal::to::<SessionClose>(CloseInput { name: name.into() }),
-                _ => return Err(USAGE),
-            }
-        }
-        Operation::Exec => {
-            if positional.len() != 1 || !self::name(positional[0]) {
-                return Err(USAGE);
-            }
-            let args = exec
-                .filter(|a| {
-                    !a.is_empty() && !a[0].is_empty() && a.iter().all(|s| !s.contains('\0'))
-                })
-                .ok_or(USAGE)?;
-            Proposal::to::<Exec>(ExecInput {
-                profile: positional[0].into(),
-                name: name.into(),
-                argv: args.to_vec(),
-                stdin_piped,
-                stdin_budget: stdin_piped.then_some(MAX_BYTES - argv_bytes),
-                deadline_ms: timeout.unwrap_or(25) * 1000,
-            })
-        }
-        Operation::Artifact => {
-            if timeout.is_some()
-                || exec.is_some()
-                || !(1..=2).contains(&positional.len())
-                || !self::name(positional[0])
-            {
-                return Err(USAGE);
-            }
-            let path = positional
-                .get(1)
-                .map(|p| {
-                    if !self::path(p) {
-                        return Err(ARTIFACT_PATH);
-                    }
-                    Ok((*p).to_owned())
-                })
-                .transpose()?;
-            Proposal::to::<Artifact>(ArtifactInput {
-                profile: positional[0].into(),
-                name: name.into(),
-                path,
-            })
-        }
-    };
+    .map_err(Usage::new)?;
     Ok(match secret {
         Some(secret) => proposal.with_secret_use(SecretUseProposal::HttpBearer { secret }),
         None => proposal,
     })
 }
 
-/// A whole number of seconds, 1-25.
-fn seconds(value: &str) -> Result<u32, &'static str> {
-    if !value.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(USAGE);
-    }
-    value
-        .parse::<u32>()
-        .ok()
-        .filter(|n| (1..=25).contains(n))
-        .ok_or(USAGE)
+type Parsed = (Proposal<Vm>, Option<SecretDrn>);
+
+/// What an `ssh` line does; `Run` until a flag says otherwise.
+#[derive(Clone, Copy)]
+enum Verb {
+    Run,
+    List,
+    Stop,
+    Close,
 }
 
-fn take<'a>(args: &'a [String], index: &mut usize) -> Result<&'a str, &'static str> {
-    let value = args.get(*index).ok_or(USAGE)?;
-    *index += 1;
-    Ok(value)
+fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
+    let bytes = argv.iter().map(String::len).sum::<usize>();
+    if argv.len() > MAX_ARGV || bytes > MAX_BYTES {
+        return Err(format!(
+            "ssh: a command may have {MAX_ARGV} words and {MAX_BYTES} bytes; this one has {} and {bytes}. Put it in a file, scp the file in and run that.\n",
+            argv.len()
+        )
+        .into());
+    }
+    let mut words = argv.iter();
+    let (mut verb, mut secret, mut timeout, mut vm, mut command) =
+        (Verb::Run, None, None, None, None);
+    while let Some(word) = words.next() {
+        let named = match word.as_str() {
+            "--" => {
+                command = Some(words.as_slice());
+                break;
+            }
+            "--secret" => {
+                once(&mut secret, drn(words.next())?, SECRET)?;
+                continue;
+            }
+            "--timeout" => {
+                once(&mut timeout, seconds(words.next())?, SSH_USAGE)?;
+                continue;
+            }
+            "--list" => Verb::List,
+            "--stop" => Verb::Stop,
+            "--close" => Verb::Close,
+            option if option.starts_with('-') => {
+                return Err(format!("ssh: there is no option {option}\n{SSH_USAGE}").into());
+            }
+            name => {
+                once(&mut vm, vm_name(name)?, SSH_USAGE)?;
+                continue;
+            }
+        };
+        if !matches!(verb, Verb::Run) {
+            return Err(SSH_USAGE.into());
+        }
+        verb = named;
+    }
+    let proposal = match (verb, vm, command, timeout) {
+        (Verb::Run, Some(vm), Some(command), timeout) => {
+            if command.first().is_none_or(String::is_empty)
+                || command.iter().any(|word| word.contains('\0'))
+            {
+                return Err(SSH_USAGE.into());
+            }
+            Proposal::to::<Exec>(ExecInput {
+                profile: vm.profile,
+                name: vm.label,
+                argv: command.to_vec(),
+                stdin_piped,
+                stdin_budget: stdin_piped.then_some(MAX_BYTES - bytes),
+                deadline_ms: timeout.unwrap_or(MAX_SECONDS) * 1_000,
+            })
+        }
+        (Verb::List, None, None, None) => Proposal::to::<SessionList>(ListInput {}),
+        (Verb::Stop, Some(vm), None, None) => Proposal::to::<SessionStop>(VmInput::from(vm)),
+        (Verb::Close, Some(vm), None, None) => Proposal::to::<SessionClose>(VmInput::from(vm)),
+        (Verb::Run | Verb::List | Verb::Stop | Verb::Close, _, _, _) => {
+            return Err(SSH_USAGE.into());
+        }
+    };
+    Ok((proposal, secret))
+}
+
+/// One end of a copy.
+enum End {
+    Vm(VmName, String),
+    Asset(String),
+    File(String),
+}
+
+fn scp(argv: &[String]) -> Result<Parsed, Refusal> {
+    let mut words = argv.iter();
+    let mut secret = None;
+    let mut ends = Vec::new();
+    let mut options = true;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--" if options => options = false,
+            "--secret" if options => once(&mut secret, drn(words.next())?, SECRET)?,
+            option if options && option.starts_with('-') => {
+                return Err(format!("scp: there is no option {option}\n{SCP_USAGE}").into());
+            }
+            word => ends.push(end(word)?),
+        }
+    }
+    let mut ends = ends.into_iter();
+    let proposal = match (ends.next(), ends.next(), ends.next()) {
+        (Some(End::Asset(from)), Some(End::Vm(vm, path)), None) => {
+            if is_directory(&path) {
+                return Err(format!(
+                    "scp: a chat file has no name of its own here; give it one, as in {vm}:cart.csv\n"
+                )
+                .into());
+            }
+            copy_in(from, vm, path)
+        }
+        (Some(End::File(from)), Some(End::Vm(vm, path)), None) => {
+            let path = if is_directory(&path) {
+                format!("{}{}", path.trim_start_matches('.'), file_name(&from))
+            } else {
+                path
+            };
+            copy_in(from, vm, path)
+        }
+        (Some(End::Vm(vm, path)), to, None) if !path.is_empty() && !path.ends_with('/') => {
+            let to = match to {
+                None => None,
+                Some(End::File(to)) => Some(to),
+                Some(End::Vm(..)) => {
+                    return Err(
+                        "scp: one end must be here: copy the file out with `scp VM:PATH .`, then in\n"
+                            .into(),
+                    );
+                }
+                Some(End::Asset(_)) => {
+                    return Err(
+                        "scp: leave out the chat-asset: `scp VM:PATH` attaches the file for the chat\n"
+                            .into(),
+                    );
+                }
+            };
+            Proposal::to::<CopyOut>(CopyOutInput {
+                profile: vm.profile,
+                name: vm.label,
+                path,
+                to,
+            })
+        }
+        _ => return Err(SCP_USAGE.into()),
+    };
+    Ok((proposal, secret))
+}
+
+fn copy_in(from: String, vm: VmName, path: String) -> Proposal<Vm> {
+    Proposal::to::<CopyIn>(CopyInInput {
+        from,
+        profile: vm.profile,
+        name: vm.label,
+        path,
+    })
+}
+
+fn end(word: &str) -> Result<End, Refusal> {
+    if word.is_empty() || word.contains('\0') || word.len() > MAX_PATH {
+        return Err(SCP_USAGE.into());
+    }
+    if vm::is_asset(word) {
+        return Ok(End::Asset(word.to_owned()));
+    }
+    Ok(match word.split_once(':') {
+        Some((vm, path)) => match VmName::parse(vm) {
+            Some(vm) => End::Vm(vm, path.to_owned()),
+            None => End::File(word.to_owned()),
+        },
+        None => End::File(word.to_owned()),
+    })
+}
+
+/// A destination that names a directory by its spelling: the home directory or `dir/`.
+fn is_directory(path: &str) -> bool {
+    path.is_empty() || path == "." || path.ends_with('/')
+}
+
+/// A path's last name.
+pub(crate) fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+fn vm_name(word: &str) -> Result<VmName, Refusal> {
+    VmName::parse(word).ok_or_else(|| {
+        format!(
+            "ssh: {word:?} is not a VM's name. It is PROFILE or PROFILE/LABEL, each of lowercase letters, digits and hyphens, at most 63.\n{SSH_USAGE}"
+        )
+        .into()
+    })
+}
+
+fn drn(word: Option<&String>) -> Result<SecretDrn, Refusal> {
+    word.and_then(|word| word.parse().ok())
+        .ok_or_else(|| SECRET.into())
+}
+
+fn seconds(word: Option<&String>) -> Result<u32, Refusal> {
+    word.filter(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|word| word.parse().ok())
+        .filter(|seconds| (1..=MAX_SECONDS).contains(seconds))
+        .ok_or_else(|| format!("ssh: --timeout takes whole seconds, 1 to {MAX_SECONDS}\n").into())
+}
+
+/// Sets an option the first time and refuses a second.
+fn once<T>(slot: &mut Option<T>, value: T, refusal: &'static str) -> Result<(), Refusal> {
+    match slot.replace(value) {
+        None => Ok(()),
+        Some(_) => Err(refusal.into()),
+    }
 }

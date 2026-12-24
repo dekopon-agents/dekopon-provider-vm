@@ -12,56 +12,93 @@ providerSettings:
 http:
   extraCABundles: [/var/run/dekopon-trust/roots.pem]
   nonPublicHttps: [vm-runner.vm-runner.svc.cluster.local:8443]
+# A command may take 240 seconds; the rest is for the broker and the runner around it.
+hostLimits:
+  maxTimeoutMs: 270000
+  maxHttpRequestBytes: 8650752
+  maxHttpResponseBytes: 67371008
+serverLimits:
+  shutdownGraceMs: 300000
+# Files on their way to and from the chat, and the workspace.
+assets:
+  rootPath: /var/lib/dekopon/assets
+  maxInFlightBytes: 134217728
+# The broker has no default for a limit here, so all of them are named.
+storage:
+  rootPath: /var/lib/dekopon/storage
+  maxRootBytes: 2147483648
+  maxNamespaces: 4096
+  maxNamespaceBytes: 67108864
+  maxFilesPerNamespace: 64
+  maxFileBytes: 16777216
+  maxOpenHandles: 256
+  maxHandlesPerInvocation: 32
+  maxHostCallsPerInvocation: 4096
+  maxReadBytesPerCall: 262144
+  maxReadBytesPerInvocation: 16777216
+  maxWriteBytesPerCall: 16777216
+  maxWriteBytesPerInvocation: 16777216
+  maxEntropyBytesPerCall: 256
+  maxEntropyBytesPerInvocation: 4096
+  lockTimeoutMs: 5000
+  finalizationBudgetMs: 5000
+  maxActiveInvocations: 64
+  startupMaxEntries: 100000
+# The login each command uses unless it names another with --secret.
+agents:
+  example-agent:
+    credentials:
+      vm: ["drn:secret:vm/token"]
 capabilities:
   vm:
-    defaultSecretUse: {drn: "drn:secret:vm/token", sink: httpBearer}
     constraints:
-      timeoutMs: 120000
+      timeoutMs: 270000
       http:
         propagateTrace: true
         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-        allowedMethods: [GET, POST]
-        maxRequests: 2
+        allowedMethods: [POST]
+        maxRequests: 1
         maxRequestBytes: 200000
         maxResponseBytes: 1048576
         allowPlaintextLoopback: false
     capabilities:
-      vm.exec:
+      vm.exec: {}
+      # A workspace file counts against maxRequestBytes; a chat file is streamed and does not.
+      # Without a workspace, leave out both storage grants and set providerSettings.vm.workspace
+      # to false.
+      vm.copy-in:
         constraints:
+          storage: {interface: workspace, access: read-write, scope: shared-conversation}
           http:
-            allowedMethods: [POST]
-      vm.job.get:
+            allowedMethods: [PUT]
+            maxRequestBytes: 8650752
+      vm.copy-out:
         constraints:
-          timeoutMs: 30000
-          http:
-            allowedMethods: [GET]
-            maxRequests: 1
-      vm.job.cancel:
-        constraints:
-          timeoutMs: 30000
-          http:
-            allowedMethods: [DELETE]
-            maxRequests: 1
-      vm.artifact.read:
-        constraints:
+          storage: {interface: workspace, access: read-write, scope: shared-conversation}
           asset:
             attach: true
           http:
-            maxResponseBytes: 8650752
+            allowedMethods: [GET]
+            # scp carries 8 MiB. The runner's own limit is 64, and a file between the two is
+            # refused with its size only if the broker lets the answer through.
+            maxResponseBytes: 67371008
       vm.session.list:
         constraints:
           timeoutMs: 30000
           http:
             allowedMethods: [GET]
-            maxRequests: 1
+      vm.session.stop:
+        constraints:
+          timeoutMs: 60000
       vm.session.close:
         constraints:
+          timeoutMs: 60000
           http:
-            allowedMethods: [GET, DELETE]
+            allowedMethods: [DELETE]
 
 # Owner-only secret-map fragment; never put token bytes in providerSettings.
-# Separate bindings scope each capability to its methods and route family.
-# Broker 0.22 supports exact/segmentPrefix paths, not wildcards or per-path methods.
+# Separate bindings scope each capability to its method and route family.
+# Rules are exact or segmentPrefix paths, not wildcards.
 # The secureFile is a broker-owned 0600 regular file, not a projected-token symlink.
 # apiVersion: dekopon.dev/secret-map/v1alpha1
 # mapRevision: vm-example
@@ -75,58 +112,59 @@ capabilities:
 #         capabilities: [vm.exec]
 #         sink: httpBearer
 #         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # POST /v1/sessions, then POST /v1/sessions/{id}/exec.
+#         # POST /v1/sessions/{vm}/exec
 #         allowedMethods: [POST]
 #         allowedPaths:
 #           - {match: segmentPrefix, path: /v1/sessions}
 #         allowQuery: false
-#         maxInjections: 2
-#       - id: vm-artifact-token
-#         capabilities: [vm.artifact.read]
+#         maxInjections: 1
+#       - id: vm-copy-in-token
+#         capabilities: [vm.copy-in]
 #         sink: httpBearer
 #         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # POST /v1/sessions, then GET /v1/sessions/{id}/artifacts[/name].
-#         allowedMethods: [POST, GET]
+#         # PUT /v1/sessions/{vm}/files?path=PATH: the path travels in the query.
+#         allowedMethods: [PUT]
 #         allowedPaths:
 #           - {match: segmentPrefix, path: /v1/sessions}
-#         allowQuery: false
-#         maxInjections: 2
-#       - id: vm-job-token
-#         capabilities: [vm.job.get]
+#         allowQuery: true
+#         maxInjections: 1
+#       - id: vm-copy-out-token
+#         capabilities: [vm.copy-out]
 #         sink: httpBearer
 #         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # GET /v1/jobs/{id} only.
+#         # GET /v1/sessions/{vm}/files?path=PATH: the path travels in the query.
 #         allowedMethods: [GET]
 #         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/jobs}
-#         allowQuery: false
-#         maxInjections: 1
-#       - id: vm-job-cancel-token
-#         capabilities: [vm.job.cancel]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # DELETE /v1/jobs/{id} only; the session and its files stay.
-#         allowedMethods: [DELETE]
-#         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/jobs}
-#         allowQuery: false
+#           - {match: segmentPrefix, path: /v1/sessions}
+#         allowQuery: true
 #         maxInjections: 1
 #       - id: vm-session-list-token
 #         capabilities: [vm.session.list]
 #         sink: httpBearer
 #         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
+#         # GET /v1/sessions
 #         allowedMethods: [GET]
 #         allowedPaths:
 #           - {match: exact, path: /v1/sessions}
+#         allowQuery: false
+#         maxInjections: 1
+#       - id: vm-session-stop-token
+#         capabilities: [vm.session.stop]
+#         sink: httpBearer
+#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
+#         # POST /v1/sessions/{vm}/stop
+#         allowedMethods: [POST]
+#         allowedPaths:
+#           - {match: segmentPrefix, path: /v1/sessions}
 #         allowQuery: false
 #         maxInjections: 1
 #       - id: vm-session-close-token
 #         capabilities: [vm.session.close]
 #         sink: httpBearer
 #         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # GET /v1/sessions, then DELETE /v1/sessions/{id}.
-#         allowedMethods: [GET, DELETE]
+#         # DELETE /v1/sessions/{vm}
+#         allowedMethods: [DELETE]
 #         allowedPaths:
 #           - {match: segmentPrefix, path: /v1/sessions}
 #         allowQuery: false
-#         maxInjections: 2
+#         maxInjections: 1

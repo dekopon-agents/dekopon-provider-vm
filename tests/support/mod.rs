@@ -1,295 +1,578 @@
+//! The built component behind a real broker, set up from `examples/`, with a stub runner on
+//! loopback that answers as vm-runner's `openapi.yaml` and README say.
+
 use async_trait::async_trait;
 use dekopon_broker::{
     AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
-    DefaultSecretSink, DefaultSecretUse, IdentityDirectory, PolicyEngine, PolicyWorld,
-    SecretCatalog, SecretMaterial, SecretResolutionError, SecretResolver, SecretUseBinding,
+    IdentityDirectory, InvocationRequest, PolicyEngine, PolicyWorld, SecretCatalog, SecretMaterial,
+    SecretResolutionError, SecretResolver, SecretUseBinding,
 };
 use dekopon_broker_host::{
-    BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, LeftWork, UpcallRequest,
-    asset::AssetInputs,
+    BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CommandRunOutcome,
+    CompiledCacheMode, asset::AssetInputs,
 };
-use dekopon_broker_protocol::Streams;
-use dekopon_capability::{AssetConstraints, ExecutionConstraints, HttpConstraints, HttpPathRule};
-use dekopon_core::{Actor, SecretDrn, SecretSinkKind};
-use serde_json::json;
+use dekopon_broker_protocol::{
+    AssetEncoding, AssetRow, ChatScopeClaim, ChatTransportKind, Conversation, ConversationKind,
+    Streams, TraceParent, Trigger,
+};
+use dekopon_capability::InvocationOutcome;
+use dekopon_core::{Actor, SecretDrn};
+use dekopon_http_host::asset::AssetDirectory;
+use dekopon_storage_host::{StorageHost, StorageLimits};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::{Read, Write},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering},
     thread,
     time::Duration,
 };
 
-pub const SECRET: &str = "drn:secret:vm/token";
-pub const TOKEN: &str = "broker-only-test-token";
+const SECRET: &str = "drn:secret:vm/token";
+const TOKEN: &str = "broker-only-test-token";
+const EXAMPLE: &str = include_str!("../../examples/broker.yaml");
+const POLICIES: &str = include_str!("../../examples/policies.cedar");
+
 #[derive(Debug)]
 struct Resolver;
+
 #[async_trait]
 impl SecretResolver for Resolver {
     async fn resolve(&self, _: &SecretDrn) -> Result<SecretMaterial, SecretResolutionError> {
         Ok(SecretMaterial::new(TOKEN.as_bytes().to_vec()))
     }
 }
+
 pub fn component() -> PathBuf {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("built component")
+        .expect("build the component with provider-workflows/build.sh first")
         .into()
 }
-pub fn context() -> AuthenticatedContext {
-    AuthenticatedContext::attested(
-        "caller".parse().unwrap(),
+
+fn context() -> AuthenticatedContext {
+    AuthenticatedContext::attested_chat(
+        "example-caller".parse().unwrap(),
         Actor::Agent {
-            agent: "vm-test".parse().unwrap(),
+            agent: "example-agent".parse().unwrap(),
         },
         "gateway".parse().unwrap(),
         "drn:slack:user:example:user".parse().unwrap(),
+        ChatScopeClaim {
+            level: None,
+            participant: None,
+            github: None,
+            transport: "chat".parse().unwrap(),
+            kind: ChatTransportKind::Slack,
+            conversation: Conversation {
+                kind: ConversationKind::Thread,
+                container: Some("t0123abc".into()),
+                id: "c0123abc".into(),
+                thread: Some("1712345678.000100".into()),
+            },
+            trigger: Trigger::Message,
+            delivery: None,
+        },
     )
     .unwrap()
 }
-/// One invocation's stdout and its gateway conversation, which takes each Stop declaration
-/// and hands them all back once the invocation ends.
-pub fn streams() -> (
-    AssetInputs,
-    UnixStream,
-    tokio::task::JoinHandle<Vec<LeftWork>>,
-) {
-    let (stdout, peer) = UnixStream::pair().unwrap();
-    let (upcalls, mut requests) = tokio::sync::mpsc::channel(1);
-    let conversation = tokio::spawn(async move {
-        let mut declared = Vec::new();
-        while let Some(request) = requests.recv().await {
-            match request {
-                UpcallRequest::LeftWork { work, delivered } => {
-                    declared.push(work);
-                    delivered.send(()).unwrap();
-                }
-                UpcallRequest::Script(script) => panic!("no child script: {}", script.script),
-            }
-        }
-        declared
-    });
-    (
-        AssetInputs {
-            streams: Some(Streams {
-                stdin: None,
-                stdout: OwnedFd::from(stdout),
-            }),
-            upcalls: Some(upcalls),
-            ..AssetInputs::default()
-        },
-        peer,
-        conversation,
-    )
+
+/// One request the runner got.
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub method: String,
+    /// Path and query as they were on the wire.
+    pub target: String,
+    pub head: String,
+    pub body: Vec<u8>,
 }
-pub async fn broker(
-    authority: &str,
-    prefix: &str,
-    deny: bool,
-    asset_root: Option<&std::path::Path>,
-    agent_default: bool,
-) -> Broker {
-    const DEFAULT_SECRET: &str = "drn:secret:vm/fallback-token";
-    let secret_drns: Vec<SecretDrn> = std::iter::once(SECRET)
-        .chain(agent_default.then_some(DEFAULT_SECRET))
-        .map(|drn| drn.parse().unwrap())
-        .collect();
-    let mut registry = BrokerProviderRegistry::load_with_options(
-        [component()],
-        BrokerHostLimits {
-            max_http_response_bytes: 9 * 1024 * 1024,
-            ..BrokerHostLimits::default()
-        },
-        None,
-        &BrokerHostOptions {
-            provider_settings: Arc::new(BTreeMap::from([(
-                "vm".parse().unwrap(),
-                json!({"baseUrl":format!("http://{authority}{prefix}/")}).to_string(),
-            )])),
-            ..BrokerHostOptions::default()
-        },
-    )
-    .await
-    .unwrap();
-    if let Some(root) = asset_root {
-        registry.set_assets(dekopon_http_host::asset::AssetDirectory::new(
-            root.to_owned(),
-            20 * 1024 * 1024,
-        ));
+
+impl Seen {
+    pub fn line(&self) -> String {
+        format!("{} {}", self.method, self.target)
     }
-    let capabilities = registry.manifests().next().unwrap().capabilities.clone();
-    let world = PolicyWorld::new(
-        ["caller".parse().unwrap()],
-        capabilities
-            .iter()
-            .map(|c| (c.id.clone(), "vm".parse().unwrap())),
-    )
-    .unwrap()
-    .with_secrets(secret_drns.iter().cloned());
-    let policy = format!(
-        r#"
-        @id("invoke") permit(principal == Dekopon::Principal::"caller", action, resource == Dekopon::Provider::"vm");
-        @id("secret") permit(principal == Dekopon::Principal::"caller", action == Dekopon::Action::"secret.use", resource == Dekopon::Secret::"{SECRET}") when {{ context.provider == "vm" && context.sink == "httpBearer" }};
-        {}
-    "#,
-        if deny {
-            r#"@id("deny-token") forbid(principal, action == Dekopon::Action::"secret.use", resource);"#
-        } else {
-            ""
+    pub fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+pub struct Answer {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    length: Option<usize>,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    pub fn json(status: u16, body: Value) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type", "application/json; charset=utf-8".into())],
+            length: None,
+            body: body.to_string().into_bytes(),
         }
-    );
-    let methods = |id: &str| match id {
-        "vm.session.list" => vec!["GET".into()],
-        "vm.session.close" => vec!["GET".into(), "DELETE".into()],
-        "vm.job.cancel" => vec!["DELETE".into()],
-        _ => vec!["GET".into(), "POST".into()],
+    }
+    pub fn empty() -> Self {
+        Self {
+            status: 204,
+            headers: Vec::new(),
+            length: None,
+            body: Vec::new(),
+        }
+    }
+    pub fn file(bytes: &[u8]) -> Self {
+        use sha2::Digest as _;
+        Self {
+            status: 200,
+            headers: vec![
+                ("content-type", "application/octet-stream".into()),
+                ("sha256", hex::encode(sha2::Sha256::digest(bytes))),
+            ],
+            length: None,
+            body: bytes.to_vec(),
+        }
+    }
+    /// Says it has `length` bytes and sends what it has.
+    pub fn claiming(mut self, length: usize) -> Self {
+        self.length = Some(length);
+        self
+    }
+    pub fn with_body(mut self, body: &[u8]) -> Self {
+        self.body = body.to_vec();
+        self
+    }
+    fn write(&self, stream: &mut TcpStream) {
+        let mut head = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", self.status);
+        for (name, value) in &self.headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if self.status != 204 {
+            let length = self.length.unwrap_or(self.body.len());
+            head.push_str(&format!("Content-Length: {length}\r\n"));
+        }
+        head.push_str("\r\n");
+        // The broker hangs up on an answer it refuses, so a failed write is its business.
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&self.body);
+    }
+}
+
+/// `{"outcome":"executed",…}` as the runner writes it.
+pub fn executed(exit_code: i32, stdout: &str, stderr: &str) -> Value {
+    json!({"outcome":"executed","exitCode":exit_code,"stdout":stdout,"stderr":stderr,"truncated":false,"timedOut":false})
+}
+
+pub fn refused(reason: &str, message: &str) -> Value {
+    json!({"outcome":"not_executed","reason":reason,"message":message,"truncated":false})
+}
+
+fn read_request(stream: &mut TcpStream) -> Seen {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 65_536];
+    let end = loop {
+        if let Some(at) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+            break at + 4;
+        }
+        let read = stream.read(&mut chunk).unwrap();
+        assert_ne!(read, 0, "the head was cut off");
+        bytes.extend_from_slice(&chunk[..read]);
     };
-    let request_limit = |id: &str| match id {
-        "vm.session.list" | "vm.job.cancel" => 1,
-        _ => 2,
-    };
-    let bindings = capabilities
-        .iter()
-        .flat_map(|capability| {
-            secret_drns.iter().enumerate().map(move |(index, drn)| {
-                let id = capability.id.as_str();
-                let allowed_paths = match id {
-                    "vm.session.list" => vec![HttpPathRule::Exact {
-                        path: format!("{prefix}/v1/sessions"),
-                    }],
-                    "vm.session.close" => vec![HttpPathRule::SegmentPrefix {
-                        path: format!("{prefix}/v1/sessions"),
-                    }],
-                    "vm.job.cancel" => vec![HttpPathRule::SegmentPrefix {
-                        path: format!("{prefix}/v1/jobs"),
-                    }],
-                    _ => ["/v1/sessions", "/v1/jobs"]
-                        .into_iter()
-                        .map(|p| HttpPathRule::SegmentPrefix {
-                            path: format!("{prefix}{p}"),
-                        })
-                        .collect(),
-                };
-                SecretUseBinding {
-                    binding_id: format!("{id}-{index}"),
-                    secret: drn.clone(),
-                    capabilities: BTreeSet::from([capability.id.clone()]),
-                    sink: SecretSinkKind::HttpBearer,
-                    basic_username: None,
-                    allowed_hosts: vec![authority.into()],
-                    allowed_methods: methods(id),
-                    allowed_paths,
-                    allow_query: false,
-                    max_injections: request_limit(id),
+    let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+    let length = head
+        .to_ascii_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+        .unwrap_or(0);
+    let mut body = bytes[end..].to_vec();
+    while body.len() < length {
+        let read = stream.read(&mut chunk).unwrap();
+        assert_ne!(read, 0, "the body was cut off");
+        body.extend_from_slice(&chunk[..read]);
+    }
+    let mut line = head.lines().next().unwrap().split(' ');
+    Seen {
+        method: line.next().unwrap().into(),
+        target: line.next().unwrap().into(),
+        head,
+        body,
+    }
+}
+
+/// What a call left behind.
+pub struct Ran {
+    pub status: u8,
+    pub stdout: String,
+    pub stderr: String,
+    /// Content type and bytes.
+    pub attached: Vec<(String, Vec<u8>)>,
+}
+
+pub struct Lab {
+    pub broker: Broker,
+    pub seen: Arc<Mutex<Vec<Seen>>>,
+    pub assets: AssetDirectory,
+    calls: AtomicU64,
+    chat: Vec<(String, Vec<u8>)>,
+    _root: tempfile::TempDir,
+}
+
+impl Lab {
+    pub async fn new(answer: impl Fn(&Seen) -> Answer + Send + 'static) -> Self {
+        Self::with_settings(json!({}), answer).await
+    }
+
+    pub async fn with_settings(
+        settings: Value,
+        answer: impl Fn(&Seen) -> Answer + Send + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let authority = listener.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let request = read_request(&mut stream);
+                record.lock().unwrap().push(request.clone());
+                let bearer = format!("authorization: bearer {TOKEN}\r\n");
+                let head = request.head.to_ascii_lowercase();
+                if head.matches("authorization:").count() != 1 || !head.contains(&bearer) {
+                    Answer::json(401, json!({"error":"unauthorized","reason":"malformed"}))
+                } else {
+                    answer(&request)
                 }
-            })
-        })
-        .collect();
-    let catalog = ConstraintCatalog::new(capabilities.into_iter().map(|c| {
-        let id = c.id.as_str();
-        let artifact = id == "vm.artifact.read";
-        let allowed_methods = methods(id);
-        let max_requests = request_limit(id);
-        (
-            c.id,
-            ConstraintSet {
-                route: CapabilityRoute::Generic,
-                egress_profile: None,
-                provider: "vm".parse().unwrap(),
-                effect: c.effect,
-                risk: c.risk,
-                default_secret_use: agent_default.then(|| DefaultSecretUse {
-                    drn: DEFAULT_SECRET.parse().unwrap(),
-                    sink: DefaultSecretSink::HttpBearer,
-                }),
-                constraints: ExecutionConstraints {
-                    timeout_ms: 10000,
-                    http: Some(HttpConstraints {
-                        allowed_hosts: vec![authority.into()],
-                        allowed_methods,
-                        max_requests,
-                        max_request_bytes: 200000,
-                        max_response_bytes: if artifact { 9 * 1024 * 1024 } else { 1048576 },
-                        allow_plaintext_loopback: true,
-                        propagate_trace: false,
-                        request_templates: Vec::new(),
-                        signed_download: None,
-                    }),
-                    asset: artifact.then_some(AssetConstraints {
-                        attach: true,
-                        remove: false,
-                        send: false,
-                    }),
-                    ..ExecutionConstraints::default()
-                },
+                .write(&mut stream);
+            }
+        });
+        Self::against(&authority, settings, seen).await
+    }
+
+    /// A broker with the example's grants, limits, bindings and policy for the runner at
+    /// `authority`.
+    pub async fn against(authority: &str, settings: Value, seen: Arc<Mutex<Vec<Seen>>>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let example: Value = serde_yaml_ng::from_str(EXAMPLE).unwrap();
+        let mut provider_settings = json!({"baseUrl": format!("http://{authority}/runner/")});
+        merge(&mut provider_settings, &settings);
+        let limits = &example["hostLimits"];
+        // Two that store the same component at once fail.
+        static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let loading = LOADING.lock().await;
+        let mut registry = BrokerProviderRegistry::load_with_options(
+            [component()],
+            BrokerHostLimits {
+                max_timeout: Duration::from_millis(limits["maxTimeoutMs"].as_u64().unwrap()),
+                max_http_request_bytes: limits["maxHttpRequestBytes"].as_u64().unwrap(),
+                max_http_response_bytes: limits["maxHttpResponseBytes"].as_u64().unwrap(),
+                ..BrokerHostLimits::default()
+            },
+            Some(StorageHost::open(path.join("storage"), storage_limits(&example)).unwrap()),
+            &BrokerHostOptions {
+                // Compiling the component takes most of a test's time; it is stored by its hash.
+                cwasm_dir: Some(concat!(env!("CARGO_TARGET_TMPDIR"), "/cwasm").into()),
+                compiled_cache_mode: CompiledCacheMode::Publisher,
+                provider_settings: Arc::new(BTreeMap::from([(
+                    "vm".parse().unwrap(),
+                    provider_settings.to_string(),
+                )])),
+                ..BrokerHostOptions::default()
             },
         )
-    }))
-    .unwrap();
-    let catalog = if agent_default {
-        catalog.with_agent_secrets(BTreeMap::from([(
-            "vm-test".parse().unwrap(),
-            BTreeMap::from([(DEFAULT_SECRET.parse().unwrap(), SECRET.parse().unwrap())]),
-        )]))
-    } else {
-        catalog
-    };
-    Broker::new(
-        registry,
-        "broker".parse().unwrap(),
-        PolicyEngine::new(&policy, &world).unwrap(),
-        catalog,
-        IdentityDirectory::empty(),
-        BrokerLimits::default(),
-    )
-    .unwrap()
-    .with_secret_catalog(SecretCatalog::new(bindings, Arc::new(Resolver)).unwrap())
-    .unwrap()
+        .await
+        .unwrap();
+        drop(loading);
+        let assets = AssetDirectory::new(
+            path.join("assets"),
+            example["assets"]["maxInFlightBytes"].as_u64().unwrap(),
+        );
+        std::fs::create_dir(path.join("assets")).unwrap();
+        registry.set_assets(assets.clone());
+        let capabilities = registry.manifests().next().unwrap().capabilities.clone();
+        let world = PolicyWorld::new(
+            ["example-caller".parse().unwrap()],
+            capabilities
+                .iter()
+                .map(|capability| (capability.id.clone(), "vm".parse().unwrap())),
+        )
+        .unwrap()
+        .with_secrets([SECRET.parse().unwrap()]);
+        let vm = &example["capabilities"]["vm"];
+        let catalog = ConstraintCatalog::new(capabilities.into_iter().map(|capability| {
+            let mut constraints = vm["constraints"].clone();
+            let own = &vm["capabilities"][capability.id.as_str()];
+            assert!(own.is_object(), "the example has no {}", capability.id);
+            merge(&mut constraints, &own["constraints"]);
+            constraints["http"]["allowedHosts"] = json!([authority]);
+            constraints["http"]["allowPlaintextLoopback"] = json!(true);
+            (
+                capability.id,
+                ConstraintSet {
+                    egress_profile: None,
+                    route: CapabilityRoute::Generic,
+                    provider: "vm".parse().unwrap(),
+                    effect: capability.effect,
+                    risk: capability.risk,
+                    constraints: serde_json::from_value(constraints).unwrap(),
+                },
+            )
+        }))
+        .unwrap()
+        .with_agent_credentials(BTreeMap::from([(
+            "example-agent".parse().unwrap(),
+            serde_json::from_value(example["agents"]["example-agent"]["credentials"].clone())
+                .unwrap(),
+        )]));
+        let broker = Broker::new(
+            registry,
+            "broker".parse().unwrap(),
+            PolicyEngine::new(POLICIES, &world).unwrap(),
+            catalog,
+            IdentityDirectory::empty(),
+            BrokerLimits::default(),
+        )
+        .unwrap()
+        .with_secret_catalog(SecretCatalog::new(bindings(authority), Arc::new(Resolver)).unwrap())
+        .unwrap();
+        Self {
+            broker,
+            seen,
+            assets,
+            calls: AtomicU64::new(0),
+            chat: Vec::new(),
+            _root: root,
+        }
+    }
+
+    /// Puts a file in the conversation; the first is `chat-asset:1`.
+    pub fn chat(mut self, content_type: &str, bytes: &[u8]) -> Self {
+        self.chat.push((content_type.into(), bytes.to_vec()));
+        self
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        self.seen.lock().unwrap().iter().map(Seen::line).collect()
+    }
+
+    pub async fn run(&self, line: &str) -> Ran {
+        self.run_with(line, None, None).await
+    }
+
+    /// Runs one command line with quotes, as a shell would split it.
+    pub async fn run_with(
+        &self,
+        line: &str,
+        stdin: Option<&[u8]>,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Ran {
+        let words = shlex::split(line).unwrap();
+        let stdin = stdin.map(|bytes| {
+            let (end, mut feeder) = UnixStream::pair().unwrap();
+            let bytes = bytes.to_vec();
+            thread::spawn(move || {
+                let _ = feeder.write_all(&bytes);
+            });
+            OwnedFd::from(end)
+        });
+        let (stdout, mut reader) = UnixStream::pair().unwrap();
+        let read = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        });
+        let mut ran = self
+            .call(&words[0], &words[1..], stdin, stdout.into(), cancel)
+            .await;
+        ran.stdout.push_str(&read.join().unwrap());
+        ran
+    }
+
+    /// One command word as the gateway carries it: a proposal, then its invocation.
+    pub async fn call(
+        &self,
+        word: &str,
+        argv: &[String],
+        stdin: Option<OwnedFd>,
+        stdout: OwnedFd,
+        cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Ran {
+        let ended = |status, stdout: String, stderr| Ran {
+            status,
+            stdout,
+            stderr,
+            attached: Vec::new(),
+        };
+        let (capability, input, secret_use) = match self
+            .broker
+            .run_command(&context(), None, None, word, argv, stdin.is_some())
+            .await
+            .unwrap()
+        {
+            CommandRunOutcome::Proposed {
+                capability,
+                input,
+                secret_use,
+            } => (capability, input, secret_use),
+            CommandRunOutcome::Rendered {
+                stdout,
+                stderr,
+                status,
+            } => return ended(status, stdout, stderr),
+            CommandRunOutcome::Failed { error } => {
+                return ended(2, String::new(), error.message);
+            }
+        };
+        let mut rows = Vec::new();
+        let mut descriptors = Vec::new();
+        for (index, (content_type, bytes)) in self.chat.iter().enumerate() {
+            let mut spool = self.assets.allocate().await.unwrap();
+            for chunk in bytes.chunks(65_536) {
+                spool = spool.write(chunk.to_vec()).await.unwrap();
+            }
+            let file = spool.finish().await.unwrap();
+            descriptors.push(file.file().try_clone().unwrap().into());
+            rows.push(AssetRow {
+                id: index as u64 + 1,
+                content_type: content_type.clone(),
+                encoding: AssetEncoding::Identity,
+                bytes: Some(bytes.len() as u64),
+                origin: "chat".into(),
+                sent: false,
+                derived: None,
+            });
+        }
+        let id = self.calls.fetch_add(1, Ordering::Relaxed);
+        let result = self
+            .broker
+            .invoke(
+                &context(),
+                None,
+                None,
+                InvocationRequest {
+                    id: format!("call-{id}").parse().unwrap(),
+                    capability,
+                    input,
+                    secret_use,
+                    trace_parent: TraceParent::new([7; 16], [3; 8], 1).unwrap(),
+                },
+                AssetInputs {
+                    rows,
+                    descriptors,
+                    streams: Some(Streams { stdin, stdout }),
+                    cancel,
+                    ..AssetInputs::default()
+                },
+            )
+            .await
+            .unwrap();
+        let detail = result.result.detail.map(|detail| detail.message);
+        let status = match (result.result.outcome, result.result.exit_status) {
+            (InvocationOutcome::Succeeded, _) => 0,
+            (_, Some(status)) => status.get(),
+            (outcome, None) => {
+                // The broker's own refusal, not the provider's.
+                return ended(
+                    1,
+                    String::new(),
+                    format!(
+                        "{outcome:?}: {}: {}",
+                        result.result.error.unwrap_or_default(),
+                        detail.unwrap_or_default()
+                    ),
+                );
+            }
+        };
+        let attached = result
+            .assets
+            .attached
+            .iter()
+            .zip(&result.assets.files)
+            .map(|(asset, file)| {
+                use std::os::unix::fs::FileExt as _;
+                let mut bytes = vec![0; usize::try_from(asset.bytes).unwrap()];
+                file.file().read_exact_at(&mut bytes, 0).unwrap();
+                (asset.content_type.clone(), bytes)
+            })
+            .collect();
+        Ran {
+            status,
+            stdout: String::new(),
+            stderr: detail.unwrap_or_default(),
+            attached,
+        }
+    }
 }
-/// Answers one loopback connection per response, in order; returns each request's head.
-pub fn serve(listener: TcpListener, responses: Vec<Vec<u8>>) -> thread::JoinHandle<Vec<String>> {
-    thread::spawn(move || {
-        let mut paths = Vec::new();
-        for response in responses {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut request = Vec::new();
-            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
-                let mut buf = [0; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                assert_ne!(n, 0);
-                request.extend_from_slice(&buf[..n]);
-                assert!(request.len() < 32768);
-            }
-            let header_end = request
-                .windows(4)
-                .position(|part| part == b"\r\n\r\n")
-                .unwrap()
-                + 4;
-            let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
-            let length = headers
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length: ")
-                        .and_then(|n| n.parse::<usize>().ok())
-                })
-                .unwrap_or(0);
-            while request.len() - header_end < length {
-                let mut buf = [0; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                assert_ne!(n, 0);
-                request.extend_from_slice(&buf[..n]);
-            }
-            paths.push(headers);
-            for chunk in response.chunks(65_536) {
-                stream.write_all(chunk).unwrap();
+
+fn storage_limits(example: &Value) -> StorageLimits {
+    let mut limits = example["storage"].clone();
+    limits.as_object_mut().unwrap().remove("rootPath");
+    serde_json::from_value(limits).unwrap()
+}
+
+/// Lays `top` over `base`, field by field, as the broker lays a capability over its provider.
+fn merge(base: &mut Value, top: &Value) {
+    match (base, top) {
+        (Value::Object(base), Value::Object(top)) => {
+            for (key, value) in top {
+                merge(base.entry(key.clone()).or_insert(Value::Null), value);
             }
         }
-        paths
-    })
+        (_, Value::Null) => {}
+        (base, top) => *base = top.clone(),
+    }
+}
+
+/// The bindings in the example's commented secret-map fragment, for the runner at `authority`.
+fn bindings(authority: &str) -> Vec<SecretUseBinding> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Binding {
+        id: String,
+        capabilities: std::collections::BTreeSet<dekopon_core::CapabilityId>,
+        sink: dekopon_core::SecretSinkKind,
+        #[serde(rename = "allowedHosts")]
+        _allowed_hosts: Vec<String>,
+        allowed_methods: Vec<String>,
+        allowed_paths: Vec<Value>,
+        allow_query: bool,
+        max_injections: u32,
+    }
+    let fragment: String = EXAMPLE
+        .lines()
+        .skip_while(|line| !line.starts_with("# apiVersion: dekopon.dev/secret-map/"))
+        .map(|line| format!("{}\n", line.strip_prefix("# ").unwrap()))
+        .collect();
+    let map: Value = serde_yaml_ng::from_str(&fragment).unwrap();
+    let bindings: Vec<Binding> =
+        serde_json::from_value(map["secrets"][0]["bindings"].clone()).unwrap();
+    bindings
+        .into_iter()
+        .map(|binding| SecretUseBinding {
+            binding_id: binding.id,
+            secret: SECRET.parse().unwrap(),
+            capabilities: binding.capabilities,
+            sink: binding.sink,
+            basic_username: None,
+            header: None,
+            allowed_hosts: vec![authority.into()],
+            allowed_methods: binding.allowed_methods,
+            allowed_paths: binding
+                .allowed_paths
+                .into_iter()
+                .map(|mut rule| {
+                    // The stub serves under a prefix, as a runner behind an ingress does.
+                    rule["path"] = json!(format!("/runner{}", rule["path"].as_str().unwrap()));
+                    serde_json::from_value(rule).unwrap()
+                })
+                .collect(),
+            allow_query: binding.allow_query,
+            max_injections: binding.max_injections,
+        })
+        .collect()
 }

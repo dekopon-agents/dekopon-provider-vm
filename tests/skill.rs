@@ -2,12 +2,29 @@
 use dekopon_broker_host::skills;
 use dekopon_core::ProviderId;
 use dekopon_provider_sdk::CommandRunOutcome;
-use dekopon_provider_sdk::provider;
+use dekopon_provider_sdk::provider::{self, Provider as _};
 use dekopon_vm_provider::Vm;
 use std::path::PathBuf;
 
 const SKILL: &str = include_str!("../skills/vm/SKILL.md");
+/// `browse --help` as vm-runner's `images/guest/browse` has it; CI compares the two.
+const BROWSE_HELP: &str = include_str!("fixtures/browse-help.txt");
 const DRN: &str = "drn:secret:vm/token";
+
+/// Every skill in the repository, by the path the component embeds it under.
+fn skills() -> Vec<(String, String)> {
+    let mut skills: Vec<_> = std::fs::read_dir("skills")
+        .expect("skills/")
+        .map(|entry| {
+            let name = entry.expect("a skill").file_name().into_string().unwrap();
+            let path = format!("{name}/SKILL.md");
+            let text = std::fs::read_to_string(format!("skills/{path}")).expect("SKILL.md");
+            (path, text)
+        })
+        .collect();
+    skills.sort();
+    skills
+}
 
 fn front_matter() -> Vec<(&'static str, &'static str)> {
     let rest = SKILL.strip_prefix("---\n").expect("front matter opens");
@@ -19,17 +36,19 @@ fn front_matter() -> Vec<(&'static str, &'static str)> {
 }
 
 #[test]
-fn the_built_component_carries_the_skill_file_byte_for_byte() {
+fn the_built_component_carries_every_skill_byte_for_byte() {
     let path: PathBuf = std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
         .expect("build the component with provider-workflows/build.sh first")
         .into();
     let component = std::fs::read(path).expect("component bytes");
     let provider_id: ProviderId = "vm".parse().expect("provider id");
-    let files = skills::read(&provider_id, &component).expect("skill sections");
-    assert_eq!(files.len(), 1, "only vm/SKILL.md is embedded");
-    assert_eq!(files[0].skill.as_str(), "vm");
-    assert_eq!(files[0].path, "vm/SKILL.md");
-    assert_eq!(files[0].bytes, SKILL.as_bytes());
+    let mut embedded: Vec<_> = skills::read(&provider_id, &component)
+        .expect("skill sections")
+        .into_iter()
+        .map(|file| (file.path, String::from_utf8(file.bytes).expect("text")))
+        .collect();
+    embedded.sort();
+    assert_eq!(embedded, skills());
 }
 
 #[test]
@@ -63,24 +82,44 @@ fn the_skill_names_no_drn_url_or_installation_value() {
 }
 
 #[test]
-fn every_ssh_line_the_skill_shows_parses_into_a_proposal() {
-    let mut seen = 0;
-    for line in SKILL.lines().filter(|l| l.starts_with("ssh ")) {
-        let words: Vec<String> = shlex::split(line)
-            .unwrap_or_else(|| panic!("{line:?} has unbalanced quotes"))
-            .iter()
-            .map(|w| match w.as_str() {
-                "PROFILE" => "jail",
-                "DRN" => DRN,
-                "ID" => "job-1",
-                other => other,
-            })
-            .map(String::from)
-            .collect();
-        match provider::command::<Vm>(&words[1..], false) {
-            CommandRunOutcome::Proposed { .. } => seen += 1,
-            other => panic!("{line:?} did not propose: {other:?}"),
+fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
+    for (path, text) in skills() {
+        let mut seen = 0;
+        for line in text.lines() {
+            // `scp` runs `ssh` with this word in front.
+            let front: &[&str] = match line.split(' ').next() {
+                Some("ssh") => &[],
+                Some("scp") => Vm::ALIASES[0].args,
+                _ => continue,
+            };
+            let words = shlex::split(line)
+                .unwrap_or_else(|| panic!("{path}: {line:?} has unbalanced quotes"));
+            let argv: Vec<_> = front
+                .iter()
+                .map(|word| (*word).to_owned())
+                .chain(
+                    words[1..]
+                        .iter()
+                        .map(|word| word.replace("PROFILE", "jail").replace("DRN", DRN)),
+                )
+                .collect();
+            match provider::command::<Vm>(&argv, false) {
+                CommandRunOutcome::Proposed { .. } => seen += 1,
+                other => panic!("{path}: {line:?} did not propose: {other:?}"),
+            }
         }
+        assert!(seen > 0, "{path} shows no command");
     }
-    assert!(seen >= 6, "expected the skill's ssh examples, saw {seen}");
+}
+
+/// An agent starts a VM only to read this list when the skill lacks it.
+#[test]
+fn the_skill_lists_the_commands_of_browse_as_its_help_does() {
+    let commands = |text: &'static str| {
+        text.lines()
+            .filter(|line| line.starts_with("browse "))
+            .collect::<Vec<_>>()
+    };
+    assert!(commands(BROWSE_HELP).len() > 10, "the help has moved");
+    assert_eq!(commands(SKILL), commands(BROWSE_HELP));
 }

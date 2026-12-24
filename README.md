@@ -1,112 +1,91 @@
 # dekopon-provider-vm
 
-Dekopon 0.123+ Wasm provider for vm-runner Firecracker jails. `ssh` is a command word,
-not an SSH transport. The broker owns HTTP, credentials and authorization.
+Dekopon provider for vm-runner's small VMs. It adds two command words, `ssh` and `scp`. Neither is
+the SSH transport. The broker owns HTTP, credentials and authorization.
 
 ```text
-ssh [--session NAME] [--secret DRN] [--timeout SECONDS] PROFILE -- ARGV...
-ssh --job JOBID [--wait SECONDS] [--secret DRN]
-ssh --cancel JOBID [--secret DRN]
-ssh --artifacts [--session NAME] [--secret DRN] PROFILE [PATH]
-ssh --list [--secret DRN]
-ssh --close [--session NAME] [--secret DRN]
-ssh -h|--help
+ssh qa/buyer -- browse open https://site.example     # one VM per name
+scp chat-asset:3 qa/buyer:cart.csv                   # a file from the chat, in
+scp notes/cart.csv qa/buyer:cart.csv                 # a workspace file, in
+scp qa/buyer:/artifacts/checkout.mp4 .               # out, to the workspace
+scp qa/buyer:/artifacts/home.png                     # out, attached for the chat
+ssh --list
+ssh --stop qa/buyer                                  # ends the VM, keeps its files
+ssh --close qa/buyer                                 # ends it and deletes them
 ```
 
-Session defaults to `default`; timeout is 1–25 seconds, default 25. `--wait` is
-1–25 seconds with no default: vm-runner holds a running job read until the job
-finishes or the wait ends, so polling needs no `sleep` loop; an older vm-runner
-ignores it and answers at once. Without PATH, `--artifacts` lists the session's
-artifacts. `--list` prints the caller's hosts as JSON with name, profile, state
-(`pending`, `ready`, or `down`) and any down reason. It reports existing sessions.
-`--close` returns `{"name":"default","state":"closed"}` for the default session once
-vm-runner confirms its pod is gone. Use `--session NAME` to close another host.
-Run `ssh PROFILE -- browse --help` for the jail's browser commands. NAME and PROFILE
-match `^[a-z0-9][a-z0-9-]{0,62}$`. Arguments after `--` are literal argv, not a shell
-script; stdin passes through to exec. At most 70 argv entries and 24,576 aggregate
-UTF-8 bytes across argv and stdin. Malformed forms render fixed stderr at exit 2;
-help renders stdout at exit 0. Options take separate values, at most once.
+A VM is named `PROFILE` or `PROFILE/LABEL`, in every form and in the listing. Both parts match
+`^[a-z0-9][a-z0-9-]{0,62}$`. `PROFILE` alone is the VM that the runner calls `PROFILE.default`.
 
-| Capability | Effect / risk | HTTP sequence |
+`ssh` starts the VM if needed, waits for the command, prints its output and exits with its status.
+Arguments after `--` are one argv, not a shell line. A command may have 70 words and, with its piped
+stdin, 24,576 bytes; stdin must be UTF-8. It may take 240 seconds, the start included.
+`--timeout SECONDS` shortens that. When the caller hangs up, the broker drops the connection and the
+runner ends the command. The provider sends one request for each command line and repeats none.
+
+`scp` copies one file of at most 8 MiB, in or out. It checks the length and the SHA-256 of a file that
+comes out before the file appears in the workspace or the chat. A path without a leading slash is
+under the VM's `/home/jail`. Attaching does not send: that needs a separate send.
+An attached `.mp4`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.txt`, `.csv`, `.md`, `.json`, `.html`, `.pdf`,
+`.xlsx` or `.docx` file carries its own content type; any other is `application/octet-stream`.
+
+| Exit status | When |
+|---|---|
+| the command's own | it ran to its end |
+| 2 | the command line is wrong; nothing was sent |
+| 75 | there is no room for another VM; the runner's sentence names the caller's VMs |
+| 124 | the time limit ended the command |
+| 128 and the signal | a signal ended the command: 137 when it was killed |
+| 255 | `ssh` or `scp` itself failed and says how, or the command exited 255 |
+
+The runner's own sentences reach the caller, with the VM's name written as `ssh` takes it. The runner
+gives at most 64 KiB of stdout, and `ssh` says on stderr when that was cut. The broker passes on
+1 KiB of stderr, so `ssh` keeps its end. All of it is untrusted.
+
+## Capabilities
+
+| Capability | Effect / risk | Request to the runner |
 |---|---|---|
-| `vm.exec` | ExternalWrite / High | create-or-get session, then exec |
-| `vm.job.get` | ReadOnly / Low | get job |
-| `vm.job.cancel` | ExternalWrite / Low | delete job |
-| `vm.artifact.read` | ExternalWrite / Low | create-or-get session, then list/read; `.png`/`.jpg`/`.jpeg`/`.gif`/`.mp4` reads attach |
-| `vm.session.list` | ReadOnly / Low | list sessions |
-| `vm.session.close` | ExternalWrite / Low | list sessions, then delete the named session by ID |
+| `vm.exec` | ExternalWrite / High | `POST /v1/sessions/{vm}/exec` |
+| `vm.copy-in` | LocalWrite / Low | `PUT /v1/sessions/{vm}/files?path=PATH` |
+| `vm.copy-out` | LocalWrite / Low | `GET /v1/sessions/{vm}/files?path=PATH` |
+| `vm.session.list` | ReadOnly / Low | `GET /v1/sessions` |
+| `vm.session.stop` | ExternalWrite / Low | `POST /v1/sessions/{vm}/stop` |
+| `vm.session.close` | ExternalWrite / Low | `DELETE /v1/sessions/{vm}` |
 
-Exec proposes `{profile,name,argv,stdinPiped?,stdinBudget?,deadlineMs}`; `stdinBudget` is set only for a piped argv proposal to preserve the 24,576-byte combined argv-and-stdin cap without carrying pipe bytes. The bounded UTF-8 stdin is read only during authorized invoke, before session creation. Jobs `{jobId,waitSeconds?}`, where `waitSeconds` (1–25) is sent as the request header `Prefer: wait=<seconds>` (RFC 7240), never a query; artifacts
-`{profile,name,path?}`. Session list takes `{}` and close takes `{name}`.
-Schemas are closed. Secret DRNs travel only beside input as
-`secretUse.httpBearer`: neither token nor Authorization header is available to the
-provider. The broker requires both a Cedar `secret.use` grant and a private-map binding.
-Omit `--secret` when the broker supplies `defaultSecretUse`. The broker can select
-the agent's binding through `agents.<agent>.secrets`. To select a secret explicitly,
-pass its authorized public DRN with `--secret`.
+Grant each on its own. `vm.copy-in` can start a VM. The two copies are local writes because the broker
+gives a workspace to no external write.
 
-Owner `providerSettings.vm.baseUrl` is required (for example
-`https://vm-runner.example:8443`). Missing or malformed settings
-fail SDK validation before any VM effect. The required key remains `baseUrl`;
-there is no runtime default. It accepts HTTP(S), an optional path prefix, and one
-trailing slash, but no userinfo, query, fragment, whitespace, or empty host.
-Requests append their paths to the configured prefix. No argv or invocation field
-selects a URL. Only broker
-`allowedHosts` grants destinations; plaintext loopback still needs its explicit
-grant, and secret bindings must authorize the configured host and path prefix.
-The component imports SDK-owned HTTP, settings
-and stdio interfaces; settings are available only during invoke. Asset WIT is a type
-dependency, not ambient authority.
+It needs a vm-runner with these routes: one that takes a VM by name, copies a file by a path in the
+query, answers a listing with `budget` and has `stop`. It needs a broker that runs components built
+with SDK 0.131.0.
 
-Exec/job JSON passes through, including `not_executed` on documented 400/413/502
-responses and `unknown` + `jobId` on 202. Poll explicitly; nothing retries.
+## Configuration
 
-`ssh --cancel JOBID` ends one running job with a single `DELETE /v1/jobs/{jobId}` and
-takes `{jobId}`. The session, its files and its open browser stay for the next command;
-only `--close` removes them. vm-runner's answer passes through: `cancelled` ended the
-job, and `finished` means it had already ended and its result is still readable with
-`--job`. A 404 is `vm-unknown-job` (no job has that ID). A 502 is
-`vm-cancel-unsupported`: this VM's guest cannot end commands yet, so the command runs on.
-Grant `vm.job.cancel` and the `DELETE` method on its own; it does not come with `vm.exec`.
+See `examples/broker.yaml` and `examples/policies.cedar`. The tests run against a broker set up from
+them.
 
-When an exec hands back `unknown` + `jobId`, the provider declares that job to Dekopon's
-Stop (`dekopon:stop/work`) as work `vm.job.cancel` ends with `{jobId}`. A job read that
-finds `executed` or `not_executed` declares it ended. When the person who started the
-command presses Stop, Dekopon calls `vm.job.cancel` for each job still declared, under
-that person's grants, so the files and browser stay. A broker older than 0.123 cannot
-load this provider.
-The response is JSON on stdout, with fixed failures on stderr; vm-runner caps each embedded stream at 64 KiB. Artifact reads accept
-only flat names matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, sent literally:
-the broker refuses `%` in credentialed paths. Other names render
-exit 2 with guidance to copy the file to a flat name under `/artifacts` first,
-for example `ssh --secret DRN PROFILE -- cp 'dir/a b.png' /artifacts/shot.png`.
-Listing still shows every path. Reads request bytes 0–65536: complete
-UTF-8 text up to 64 KiB returns as a JSON string; otherwise output is
-`{path,bytes,sha256,binary:true}`, without file contents. `bytes` is the complete size
-from Content-Range, not the prefix length. A name ending `.png`, `.jpg`, `.jpeg`, `.gif` or `.mp4`
-(any case) instead streams the full GET into a chat asset typed from the extension
-(`.gif` is `image/gif`, `.mp4` is `video/mp4`), copied 64 KiB at a time, and attaches it only when the
-bytes copied equal Content-Length, their SHA-256 matches the response header,
-and they stay within the 8 MiB asset cap; output is the same metadata with
-`attached:true`. Attach does not send the asset to chat; that needs a separate send.
-The capability then also needs the asset grant and an HTTP
-`maxResponseBytes` above 8 MiB. Lists return server JSON unchanged.
-Other statuses produce fixed `vm-unauthorized`, `vm-conflict`, `vm-quota`,
-`vm-bad-request`, `vm-unavailable` or `vm-failed` errors. Transport failures use the
-broker HTTP error codes. A quota refusal with counts tells the caller how many
-sessions are in use and to close another host. Close refusals use
-`vm-unknown-session`, `vm-session-delete-failed`, or `vm-session-delete-timeout`.
-All returned content is untrusted.
+`providerSettings.vm`:
 
-See `examples/broker.yaml` and `examples/policies.cedar` for broker configuration.
-The port must appear in allowedHosts: a bare hostname grants HTTPS port 443, not 8443.
-Configure broker-only CA roots and non-public HTTPS access for cluster DNS.
-The whole-invocation `timeoutMs` must cover the cold-session boot budget plus
-`--timeout` (converted to milliseconds); the example allows 120000 ms for session
-operations and 30000 ms for job polling. Increase it if the boot budget exceeds
-95000 ms with the default 25-second exec timeout.
-Artifact reads are ExternalWrite because create-or-get can create a quota-counted
-session record; vm-runner boots lazily on exec. No deployment or release is implicit.
+- `baseUrl` is required, for example `https://vm-runner.example:8443`. It takes HTTP or HTTPS and an
+  optional path prefix, and no userinfo, query or fragment. Only the broker's `allowedHosts` grants a
+  destination, and the port must appear there: a bare hostname grants port 443.
+- `workspace` is optional and true. Set it to false where the copies have no workspace grant. `scp`
+  then names the attach form instead of failing with the broker's storage error.
+
+Limits:
+
+- `timeoutMs` and `hostLimits.maxTimeoutMs` must exceed 240 seconds, and
+  `serverLimits.shutdownGraceMs` must exceed them.
+- A workspace file on its way in counts against `vm.copy-in`'s `maxRequestBytes`.
+- `vm.copy-out`'s `maxResponseBytes` should let the runner's largest file through, or a file that is
+  too large fails with the broker's words instead of its size.
+- Both copies need read-write workspace storage. `vm.copy-out` also needs `asset.attach`.
+- The secret bindings of both copies need `allowQuery: true`, because the file's path is in the query.
+
+A login travels beside the input as `secretUse.httpBearer`; the provider sees neither the token nor
+an Authorization header. The broker needs a Cedar `secret.use` grant and a binding in its private
+secret map. Without `--secret DRN` it uses the agent's `agents.<agent>.credentials.vm`.
 
 ## Build and checks
 
@@ -123,12 +102,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 DEKOPON_PROVIDER_COMPONENT=$PWD/vm-provider.wasm cargo test --locked --workspace
 ```
 
-The synthetic cassette `tests/cassettes/vm/0001-GET-v1-jobs-job-1.json` is authored
-from the scripted `state: running` job response in `tests/secret_authority.rs`,
-not recorded from a live service; `0002-GET-v1-jobs-job-1-prefer-wait-20.json` is
-authored from vm-runner job-wait's `ExecResult` body for a `--wait 20` read.
-Replay checks exact prefixed and configured cluster URIs, no query, the exact request headers (`prefer: wait=20` only with `--wait`), the unchanged absence of Accept, no guest Authorization, and output.
-VM has no content URL inputs or model-facing API-origin controls.
+`tests/fixtures/browse-help.txt` is the text of `browse --help` in vm-runner's `images/guest/browse`.
+A test holds the skill's list to it, and a CI job of its own holds it to vm-runner's `main`.
 
 Tests use native mocks and loopback broker HTTP only. The component test requires
 `DEKOPON_PROVIDER_COMPONENT` and never silently skips. Release artifacts are
