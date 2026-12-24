@@ -7,7 +7,8 @@ Keep the provider closed and deterministic:
 - add no transport, URL authorization library, WASI, JS, subprocess, runtime networking, or ambient
   host capability;
 - never commit `.wasm`, checksums, `dist/`, or `target/`;
-- keep every public failure fixed and secret-free, rendered command-word text included;
+- keep every public failure fixed and secret-free, rendered command-word text included; the one
+  variable text is the host's own reason for refusing a `vm.exec` request;
 - run `cargo deny --all-features check bans licenses sources advisories` after a lock change; the
   shared CI's SBOM step is the dependency-license record, not a committed file.
 

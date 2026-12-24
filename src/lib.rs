@@ -82,7 +82,13 @@ impl clap::FromArgMatches for VmArgs {
             }
             if matches!(
                 word.as_str(),
-                "--secret" | "--session" | "--timeout" | "--job" | "--cancel" | "--wait"
+                "--secret"
+                    | "--precondition"
+                    | "--session"
+                    | "--timeout"
+                    | "--job"
+                    | "--cancel"
+                    | "--wait"
             ) {
                 index += 2;
                 continue;
@@ -130,6 +136,8 @@ enum VmFailure {
         sessions_in_use: u64,
         max_sessions: u32,
     },
+    /// The host refused an exec's request; its own reason, such as an expired login's slot.
+    Denied(String),
     /// vm-runner has no job with that ID.
     UnknownJob,
     /// The VM's guest cannot end commands yet, so the command runs on.
@@ -138,13 +146,14 @@ enum VmFailure {
 
 impl fmt::Display for VmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
+        match &self.0 {
             VmFailure::Fixed(code) => f.write_str(code),
+            VmFailure::Denied(reason) => write!(f, "http-denied: {reason}"),
             VmFailure::Quota {
                 sessions_in_use,
                 max_sessions,
             } => {
-                let noun = if max_sessions == 1 {
+                let noun = if *max_sessions == 1 {
                     "instance"
                 } else {
                     "instances"
@@ -166,6 +175,7 @@ impl Failure for VmError {
         Code::new(match self.0 {
             VmFailure::Fixed(code) => code,
             VmFailure::Quota { .. } => "vm-quota",
+            VmFailure::Denied(_) => "http-denied",
             VmFailure::UnknownJob => "vm-unknown-job",
             VmFailure::CancelUnsupported => "vm-cancel-unsupported",
         })
@@ -676,10 +686,14 @@ fn invoke_with<T: Transport>(
         }
         Ok::<_, VmError>(request)
     };
+    let exec = matches!(input, Input::Exec(_));
     let mut call = |verb, path: &str, body: Option<Value>, header: Option<(&str, &str)>| {
         transport
             .send(request(verb, path, body, header)?)
-            .map_err(map_http_error)
+            .map_err(|failure| match failure.code {
+                HttpErrorCode::Denied if exec => VmError(VmFailure::Denied(failure.message)),
+                _ => map_http_error(failure),
+            })
     };
     let (profile, name) = match &input {
         Input::Job(job) => {

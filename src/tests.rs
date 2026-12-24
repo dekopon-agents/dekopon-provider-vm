@@ -1,5 +1,5 @@
 use super::*;
-use dekopon_provider_sdk::{CommandRunOutcome, SecretUseProposal};
+use dekopon_provider_sdk::{CommandRunOutcome, SecretUseProposal, VmPrecondition};
 
 const SECRET: &str = "drn:secret:vm/token";
 fn words(args: &[&str]) -> Vec<String> {
@@ -1350,4 +1350,238 @@ fn help_readme_skill_and_policies_say_how_to_cancel_and_that_the_files_stay() {
     }
     assert!(command::USAGE.contains("ssh --cancel JOBID"));
     assert!(include_str!("../examples/policies.cedar").contains("vm.job.cancel"));
+}
+
+const LOGIN: &str = "persona=drn:secret:site/buyer";
+
+#[test]
+fn one_and_two_preconditions_are_proposed_with_the_runners_secret() {
+    for (args, expected) in [
+        (
+            &[
+                "--secret",
+                SECRET,
+                "--precondition",
+                LOGIN,
+                "qa",
+                "--",
+                "pwd",
+            ][..],
+            &[("persona", "drn:secret:site/buyer")][..],
+        ),
+        (
+            &[
+                "--precondition",
+                LOGIN,
+                "qa",
+                "--precondition",
+                "Slot_2-b=drn:secret:site/seller",
+                "--secret",
+                SECRET,
+                "--",
+                "pwd",
+            ],
+            &[
+                ("persona", "drn:secret:site/buyer"),
+                ("Slot_2-b", "drn:secret:site/seller"),
+            ],
+        ),
+    ] {
+        let CommandRunOutcome::Proposed {
+            capability,
+            input,
+            secret_use,
+        } = command(args, false)
+        else {
+            panic!("expected proposal for {args:?}")
+        };
+        assert_eq!(capability.as_str(), "vm.exec");
+        assert_eq!(
+            input,
+            json!({"name":"default","profile":"qa","argv":["pwd"],"deadlineMs":25000})
+        );
+        assert_eq!(
+            secret_use,
+            Some(SecretUseProposal::VmPreconditions {
+                secret: SECRET.parse().unwrap(),
+                preconditions: expected
+                    .iter()
+                    .map(|(name, secret)| VmPrecondition {
+                        name: (*name).into(),
+                        secret: secret.parse().unwrap(),
+                    })
+                    .collect(),
+            })
+        );
+    }
+}
+
+#[test]
+fn a_refused_precondition_says_everything_to_fix() {
+    use command::{
+        PRECONDITION_FORM as FORM, PRECONDITION_REPEATED as REPEATED,
+        PRECONDITION_SECRET as NEEDS_SECRET, PRECONDITION_SLOT as SLOT,
+    };
+    let refusal = |args: &[&str]| {
+        let CommandRunOutcome::Failed { error } = command(args, false) else {
+            panic!("expected usage for {args:?}")
+        };
+        assert_eq!(error.code, Code::USAGE.as_str());
+        error.message
+    };
+    let exec = |options: &[&str]| refusal(&[options, &["qa", "--", "pwd"]].concat());
+    assert_eq!(exec(&["--precondition", LOGIN]), NEEDS_SECRET);
+    assert_eq!(
+        exec(&[
+            "--secret",
+            SECRET,
+            "--precondition",
+            LOGIN,
+            "--precondition",
+            "persona=drn:secret:site/seller",
+        ]),
+        REPEATED
+    );
+    let long = format!("{}=drn:secret:site/buyer", "a".repeat(256));
+    for malformed in [
+        "persona",
+        "drn:secret:site/buyer",
+        "=drn:secret:site/buyer",
+        "persona=",
+        "persona=buyer",
+        "per.sona=drn:secret:site/buyer",
+        "../persona=drn:secret:site/buyer",
+        long.as_str(),
+    ] {
+        assert_eq!(
+            exec(&["--secret", SECRET, "--precondition", malformed]),
+            SLOT,
+            "{malformed}"
+        );
+    }
+    assert_eq!(refusal(&["--secret", SECRET, "--precondition"]), SLOT);
+    assert_eq!(
+        exec(&[
+            "--precondition",
+            LOGIN,
+            "--precondition",
+            LOGIN,
+            "--precondition",
+            "persona"
+        ]),
+        [SLOT, REPEATED, NEEDS_SECRET].concat()
+    );
+    for form in [
+        &["--job", "job-1"][..],
+        &["--job", "job-1", "--wait", "5"],
+        &["--cancel", "job-1"],
+        &["--artifacts", "qa"],
+        &["--artifacts", "qa", "shot.png"],
+        &["--list"],
+        &["--close"],
+        &["--close", "--session", "work"],
+    ] {
+        for login in [
+            &["--precondition", LOGIN][..],
+            &["--secret", SECRET, "--precondition", LOGIN],
+        ] {
+            assert_eq!(refusal(&[form, login].concat()), FORM, "{form:?}");
+        }
+    }
+}
+
+#[test]
+fn a_precondition_after_the_dashes_belongs_to_the_command_in_the_vm() {
+    let (_, input) = proposal(
+        &["--secret", SECRET, "qa", "--", "run", "--precondition", "x"],
+        false,
+    );
+    assert_eq!(input["argv"], json!(["run", "--precondition", "x"]));
+}
+
+#[test]
+fn only_a_denied_exec_passes_on_the_hosts_reason() {
+    let reason = "persona: login expired before exec (retryable=true)";
+    let base = Base::from_static(DEFAULT_BASE);
+    let exec = json!({"profile":"qa","name":"default","argv":["pwd"],"deadlineMs":25000});
+    let denied = |capability: &str, input: &Value, passes: usize, code| {
+        let mut calls = 0;
+        let error = invoke_with(capability, input.clone(), &base, |_| {
+            calls += 1;
+            if calls <= passes {
+                return Ok(response(201, json!({"sessionId":"session-1"})));
+            }
+            Err(HttpError {
+                code,
+                message: reason.into(),
+            })
+        })
+        .unwrap_err();
+        assert_eq!(calls, passes + 1);
+        (error.code().as_str(), error.to_string())
+    };
+    // Either request of a command can be the one the host refuses.
+    for passes in [0, 1] {
+        assert_eq!(
+            denied("vm.exec", &exec, passes, HttpErrorCode::Denied),
+            ("http-denied", format!("http-denied: {reason}"))
+        );
+        assert_eq!(
+            denied("vm.exec", &exec, passes, HttpErrorCode::HostCallLimit),
+            ("http-denied", "http-denied".into())
+        );
+    }
+    assert_eq!(
+        denied(
+            "vm.job.get",
+            &json!({"jobId":"job-1"}),
+            0,
+            HttpErrorCode::Denied
+        ),
+        ("http-denied", "http-denied".into())
+    );
+}
+
+#[test]
+fn help_and_skill_say_what_trips_an_agent_starting_a_vm_with_a_login() {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (name, text) in [
+        ("help", flat(command::HELP)),
+        ("skill", flat(include_str!("../skills/vm/SKILL.md"))),
+    ] {
+        for needle in [
+            "--precondition SLOT=DRN",
+            "/run/preconditions/SLOT",
+            "every reason it couldn't",
+            "the runner's secret",
+            "even when it is the default",
+            "only if the VM is started with it",
+            "`browse --help` included",
+            "both flags on the first command",
+            "at most five minutes, so log in at once",
+            "To switch persona, close the session",
+        ] {
+            let needle = if name == "help" {
+                needle.replace('`', "").replace("it is the", "that is the")
+            } else {
+                needle.to_owned()
+            };
+            assert!(text.contains(&needle), "{name} omits {needle}");
+        }
+    }
+    assert!(command::USAGE.contains("[--secret DRN [--precondition SLOT=DRN]...]"));
+    // The help's example runs as printed.
+    let example = command::HELP
+        .lines()
+        .find_map(|line| line.strip_prefix("  ssh "))
+        .unwrap();
+    let CommandRunOutcome::Proposed { secret_use, .. } =
+        command(&example.split(' ').collect::<Vec<_>>(), false)
+    else {
+        panic!("{example:?} did not propose")
+    };
+    assert!(matches!(
+        secret_use,
+        Some(SecretUseProposal::VmPreconditions { preconditions, .. }) if preconditions.len() == 1
+    ));
 }

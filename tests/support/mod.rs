@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use dekopon_broker::{
-    AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute, ConstraintCatalog, ConstraintSet,
-    DefaultSecretSink, DefaultSecretUse, IdentityDirectory, PolicyEngine, PolicyWorld,
-    SecretCatalog, SecretMaterial, SecretResolutionError, SecretResolver, SecretUseBinding,
+    AgentCredentials, AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute,
+    ConstraintCatalog, ConstraintSet, IdentityDirectory, IssuedToken, PolicyEngine, PolicyWorld,
+    ProviderCredentials, SecretCatalog, SecretMaterial, SecretResolutionError, SecretResolver,
+    SecretUseBinding, VmLoginError,
 };
 use dekopon_broker_host::{
     BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, LeftWork, UpcallRequest,
@@ -10,7 +11,8 @@ use dekopon_broker_host::{
 };
 use dekopon_broker_protocol::Streams;
 use dekopon_capability::{AssetConstraints, ExecutionConstraints, HttpConstraints, HttpPathRule};
-use dekopon_core::{Actor, SecretDrn, SecretSinkKind};
+use dekopon_concurrency::Queue;
+use dekopon_core::{Actor, SecretBytes, SecretDrn, SecretSinkKind};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,17 +22,36 @@ use std::{
     path::PathBuf,
     sync::Arc,
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const SECRET: &str = "drn:secret:vm/token";
 pub const TOKEN: &str = "broker-only-test-token";
+pub const BUYER: &str = "drn:secret:site/buyer";
+pub const SELLER: &str = "drn:secret:site/seller";
+/// A login that expires within three seconds of being signed.
+pub const BRIEF: &str = "drn:secret:site/brief";
+/// A login the agent lists and the secret map binds, but no policy permits.
+pub const UNGRANTED: &str = "drn:secret:site/admin";
+/// The token the test broker signs for a login.
+pub fn login_token(login: &str) -> String {
+    format!("signed-for-{login}")
+}
 #[derive(Debug)]
 struct Resolver;
 #[async_trait]
 impl SecretResolver for Resolver {
     async fn resolve(&self, _: &SecretDrn) -> Result<SecretMaterial, SecretResolutionError> {
         Ok(SecretMaterial::new(TOKEN.as_bytes().to_vec()))
+    }
+    async fn vm_login(&self, secret: &SecretDrn) -> Result<IssuedToken, VmLoginError> {
+        let lifetime = if secret.as_str() == BRIEF { 3 } else { 300 };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        Ok(IssuedToken {
+            token: SecretBytes::new(login_token(secret.as_str()).into_bytes()),
+            jti: format!("id-of-{secret}"),
+            exp: now.as_secs() + lifetime,
+        })
     }
 }
 pub fn component() -> PathBuf {
@@ -57,12 +78,14 @@ pub fn streams() -> (
     tokio::task::JoinHandle<Vec<LeftWork>>,
 ) {
     let (stdout, peer) = UnixStream::pair().unwrap();
-    let (upcalls, mut requests) = tokio::sync::mpsc::channel(1);
+    let (upcalls, mut requests) = Queue::backpressure("test.upcalls", 1);
     let conversation = tokio::spawn(async move {
         let mut declared = Vec::new();
         while let Some(request) = requests.recv().await {
             match request {
-                UpcallRequest::LeftWork { work, delivered } => {
+                UpcallRequest::LeftWork {
+                    work, delivered, ..
+                } => {
                     declared.push(work);
                     delivered.send(()).unwrap();
                 }
@@ -91,11 +114,8 @@ pub async fn broker(
     asset_root: Option<&std::path::Path>,
     agent_default: bool,
 ) -> Broker {
-    const DEFAULT_SECRET: &str = "drn:secret:vm/fallback-token";
-    let secret_drns: Vec<SecretDrn> = std::iter::once(SECRET)
-        .chain(agent_default.then_some(DEFAULT_SECRET))
-        .map(|drn| drn.parse().unwrap())
-        .collect();
+    let runner: SecretDrn = SECRET.parse().unwrap();
+    let logins = [BUYER, SELLER, BRIEF, UNGRANTED].map(|drn| drn.parse::<SecretDrn>().unwrap());
     let mut registry = BrokerProviderRegistry::load_with_options(
         [component()],
         BrokerHostLimits {
@@ -127,11 +147,12 @@ pub async fn broker(
             .map(|c| (c.id.clone(), "vm".parse().unwrap())),
     )
     .unwrap()
-    .with_secrets(secret_drns.iter().cloned());
+    .with_secrets(logins.iter().chain([&runner]).cloned());
     let policy = format!(
         r#"
         @id("invoke") permit(principal == Dekopon::Principal::"caller", action, resource == Dekopon::Provider::"vm");
         @id("secret") permit(principal == Dekopon::Principal::"caller", action == Dekopon::Action::"secret.use", resource == Dekopon::Secret::"{SECRET}") when {{ context.provider == "vm" && context.sink == "httpBearer" }};
+        @id("login") permit(principal == Dekopon::Principal::"caller", action == Dekopon::Action::"secret.use", resource) when {{ context.capability == "vm.exec" && context.sink == "vmPrecondition" && [Dekopon::Secret::"{BUYER}", Dekopon::Secret::"{SELLER}", Dekopon::Secret::"{BRIEF}"].contains(resource) }};
         {}
     "#,
         if deny {
@@ -150,43 +171,55 @@ pub async fn broker(
         "vm.session.list" | "vm.job.cancel" => 1,
         _ => 2,
     };
-    let bindings = capabilities
+    let mut bindings: Vec<_> = capabilities
         .iter()
-        .flat_map(|capability| {
-            secret_drns.iter().enumerate().map(move |(index, drn)| {
-                let id = capability.id.as_str();
-                let allowed_paths = match id {
-                    "vm.session.list" => vec![HttpPathRule::Exact {
-                        path: format!("{prefix}/v1/sessions"),
-                    }],
-                    "vm.session.close" => vec![HttpPathRule::SegmentPrefix {
-                        path: format!("{prefix}/v1/sessions"),
-                    }],
-                    "vm.job.cancel" => vec![HttpPathRule::SegmentPrefix {
-                        path: format!("{prefix}/v1/jobs"),
-                    }],
-                    _ => ["/v1/sessions", "/v1/jobs"]
-                        .into_iter()
-                        .map(|p| HttpPathRule::SegmentPrefix {
-                            path: format!("{prefix}{p}"),
-                        })
-                        .collect(),
-                };
-                SecretUseBinding {
-                    binding_id: format!("{id}-{index}"),
-                    secret: drn.clone(),
-                    capabilities: BTreeSet::from([capability.id.clone()]),
-                    sink: SecretSinkKind::HttpBearer,
-                    basic_username: None,
-                    allowed_hosts: vec![authority.into()],
-                    allowed_methods: methods(id),
-                    allowed_paths,
-                    allow_query: false,
-                    max_injections: request_limit(id),
-                }
-            })
+        .map(|capability| {
+            let id = capability.id.as_str();
+            let allowed_paths = match id {
+                "vm.session.list" => vec![HttpPathRule::Exact {
+                    path: format!("{prefix}/v1/sessions"),
+                }],
+                "vm.session.close" => vec![HttpPathRule::SegmentPrefix {
+                    path: format!("{prefix}/v1/sessions"),
+                }],
+                "vm.job.cancel" => vec![HttpPathRule::SegmentPrefix {
+                    path: format!("{prefix}/v1/jobs"),
+                }],
+                _ => ["/v1/sessions", "/v1/jobs"]
+                    .into_iter()
+                    .map(|p| HttpPathRule::SegmentPrefix {
+                        path: format!("{prefix}{p}"),
+                    })
+                    .collect(),
+            };
+            SecretUseBinding {
+                binding_id: id.to_owned(),
+                secret: runner.clone(),
+                capabilities: BTreeSet::from([capability.id.clone()]),
+                sink: SecretSinkKind::HttpBearer,
+                basic_username: None,
+                allowed_hosts: vec![authority.into()],
+                allowed_methods: methods(id),
+                allowed_paths,
+                allow_query: false,
+                max_injections: request_limit(id),
+            }
         })
         .collect();
+    bindings.extend(logins.iter().map(|login| SecretUseBinding {
+        binding_id: format!("login-{}", login.as_str().rsplit('/').next().unwrap()),
+        secret: login.clone(),
+        capabilities: BTreeSet::from(["vm.exec".parse().unwrap()]),
+        sink: SecretSinkKind::VmPrecondition,
+        basic_username: None,
+        allowed_hosts: vec![authority.into()],
+        allowed_methods: vec!["POST".into()],
+        allowed_paths: vec![HttpPathRule::SegmentPrefix {
+            path: format!("{prefix}/v1/sessions"),
+        }],
+        allow_query: false,
+        max_injections: 1,
+    }));
     let catalog = ConstraintCatalog::new(capabilities.into_iter().map(|c| {
         let id = c.id.as_str();
         let artifact = id == "vm.artifact.read";
@@ -200,10 +233,6 @@ pub async fn broker(
                 provider: "vm".parse().unwrap(),
                 effect: c.effect,
                 risk: c.risk,
-                default_secret_use: agent_default.then(|| DefaultSecretUse {
-                    drn: DEFAULT_SECRET.parse().unwrap(),
-                    sink: DefaultSecretSink::HttpBearer,
-                }),
                 constraints: ExecutionConstraints {
                     timeout_ms: 10000,
                     http: Some(HttpConstraints {
@@ -228,14 +257,21 @@ pub async fn broker(
         )
     }))
     .unwrap();
-    let catalog = if agent_default {
-        catalog.with_agent_secrets(BTreeMap::from([(
-            "vm-test".parse().unwrap(),
-            BTreeMap::from([(DEFAULT_SECRET.parse().unwrap(), SECRET.parse().unwrap())]),
-        )]))
-    } else {
-        catalog
+    let mut credentials = ProviderCredentials {
+        pick: BTreeSet::from(logins),
+        ..ProviderCredentials::default()
     };
+    if agent_default {
+        credentials.default.insert(runner);
+    } else {
+        credentials.pick.insert(runner);
+    }
+    let catalog = catalog.with_agent_credentials(BTreeMap::from([(
+        "vm-test".parse().unwrap(),
+        AgentCredentials {
+            by_provider: BTreeMap::from([("vm".parse().unwrap(), credentials)]),
+        },
+    )]));
     Broker::new(
         registry,
         "broker".parse().unwrap(),
@@ -250,6 +286,14 @@ pub async fn broker(
 }
 /// Answers one loopback connection per response, in order; returns each request's head.
 pub fn serve(listener: TcpListener, responses: Vec<Vec<u8>>) -> thread::JoinHandle<Vec<String>> {
+    serve_after(listener, Duration::ZERO, responses)
+}
+/// [`serve`], holding each answer back for `delay`.
+pub fn serve_after(
+    listener: TcpListener,
+    delay: Duration,
+    responses: Vec<Vec<u8>>,
+) -> thread::JoinHandle<Vec<String>> {
     thread::spawn(move || {
         let mut paths = Vec::new();
         for response in responses {
@@ -286,6 +330,7 @@ pub fn serve(listener: TcpListener, responses: Vec<Vec<u8>>) -> thread::JoinHand
                 request.extend_from_slice(&buf[..n]);
             }
             paths.push(headers);
+            thread::sleep(delay);
             for chunk in response.chunks(65_536) {
                 stream.write_all(chunk).unwrap();
             }

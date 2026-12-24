@@ -16,6 +16,7 @@ const SKILLS: [(&str, &str, usize); 2] = [
     ),
 ];
 const DRN: &str = "drn:secret:vm/token";
+const SLOT_DRN: &str = "persona=drn:secret:site/buyer";
 
 fn front_matter(skill: &'static str) -> Vec<(&'static str, &'static str)> {
     let rest = skill.strip_prefix("---\n").expect("front matter opens");
@@ -98,6 +99,7 @@ fn every_ssh_line_the_skills_show_parses_into_a_proposal() {
                 .map(|w| match w.as_str() {
                     "PROFILE" => "jail",
                     "DRN" => DRN,
+                    "SLOT=DRN" => SLOT_DRN,
                     "ID" => "job-1",
                     other => other,
                 })
