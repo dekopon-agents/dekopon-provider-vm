@@ -399,6 +399,7 @@ fn each_word_has_a_page_that_reaches_an_agent_whole() {
         assert_eq!((stdout.as_str(), stderr.as_str()), (page, ""));
         assert!(alias.len() + page.len() <= 2_048);
     }
+    assert!(command::SSH_HELP.contains("\n`ffmpeg` and `node` are in the VM too."));
     // After `--` it is the command's.
     assert_eq!(
         proposed("ssh qa -- browse --help").1["argv"],

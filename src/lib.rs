@@ -22,8 +22,8 @@ use copy::Here;
 use failure::VmError;
 use vm::{Executed, Runner, VmName};
 
-// The `vm` Agent Skill: untrusted model text that grants nothing.
-dekopon_provider_sdk::skills!("vm/SKILL.md");
+// The `vm` and `vm-pictures` Agent Skills: untrusted model text that grants nothing.
+dekopon_provider_sdk::skills!("vm/SKILL.md", "vm-pictures/SKILL.md");
 
 /// Broker-authorized VM provider.
 pub struct Vm;
