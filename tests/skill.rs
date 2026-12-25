@@ -116,3 +116,18 @@ fn every_ssh_line_the_skills_show_parses_into_a_proposal() {
         );
     }
 }
+
+#[test]
+fn the_picture_recipes_never_delete_or_overwrite_a_file() {
+    let (_, text, _) = SKILLS[1];
+    let runs: Vec<&str> = text.split("ffmpeg -").skip(1).collect();
+    assert!(runs.len() >= 3, "the script and both passes: {runs:?}");
+    for run in runs {
+        assert!(run.starts_with("n ") || run.starts_with("n`"), "{run:?}");
+    }
+    assert!(!text.contains("rm -"), "nothing is deleted");
+    assert!(
+        !text.contains("chdir('/artifacts"),
+        "frames are written outside /artifacts"
+    );
+}
