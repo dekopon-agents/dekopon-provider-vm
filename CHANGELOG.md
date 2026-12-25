@@ -2,9 +2,16 @@
 
 ## Unreleased
 
+- `ssh --list` ends with the VMs there are: each profile's memory, the sites it opens and the login it needs. It needs a vm-runner that lists `profiles`; with an older one the list ends at the budget.
+- `ssh --precondition SLOT=DRN@SITE` asks for a login that is good for one site. `--secret` is no longer needed beside it: the broker adds the runner's login.
+- The help, the skills and the messages send an agent to `ssh --list` for VMs and `ssh --help` for logins, not to its instructions.
+- Pin Dekopon SDK and broker crates to 0.132.0, and deploy a broker of that version or newer first. It refuses most of the old `storage` limits; `examples/broker.yaml` has the four that are left.
+
+## 0.11.0 — 2026-12-25
+
 This release breaks every old form but `ssh PROFILE -- COMMAND...`, and what that one prints. It needs
-a vm-runner that takes a VM by name (`/v1/sessions/{profile}.{name}/exec`, `/files`, `/stop`) and
-answers a listing with `budget`, and a broker for components built with SDK 0.132.0. Deploy the three
+vm-runner 0.10.0, which takes a VM by name (`/v1/sessions/{profile}.{name}/exec`, `/files`, `/stop`)
+and answers a listing with `budget`, and a broker for components built with SDK 0.131.0. Deploy the three
 together.
 
 - `ssh` waits for its command, prints the command's own output and exits with its status, instead of printing JSON. A command may take 240 seconds, the start included, and that is the default. Hanging up ends it.
@@ -16,10 +23,7 @@ together.
 - `--job`, `--wait`, `--cancel` and `--artifacts` are gone, with `vm.job.get`, `vm.job.cancel` and `vm.artifact.read`. Remove them from policies, capability settings and secret bindings. The component no longer imports `dekopon:stop/work`.
 - Raise `timeoutMs` and `hostLimits.maxTimeoutMs` above 240 seconds, or the broker ends a long command. Give the bindings of both copies `allowQuery: true`.
 - The `vm` skill lists `browse`'s commands, so an agent starts no VM to read them.
-- `ssh --list` ends with the VMs there are: each profile's memory, the sites it opens and the login it needs. It needs a vm-runner that lists `profiles`; with an older one the list ends at the budget.
-- `ssh --precondition SLOT=DRN@SITE` asks for a login that is good for one site. `--secret` is no longer needed beside it: the broker adds the runner's login.
-- The help, the skills and the messages send an agent to `ssh --list` for VMs and `ssh --help` for logins, not to its instructions.
-- Pin Dekopon SDK and broker crates to 0.132.0. Its broker refuses most of the old `storage` limits; `examples/broker.yaml` has the four that are left.
+- Pin Dekopon SDK and broker crates to 0.131.0.
 
 ## 0.10.0 — 2026-12-25
 

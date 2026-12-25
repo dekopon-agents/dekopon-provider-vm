@@ -73,7 +73,7 @@ the command, or a copy that would start the VM, before the runner hears of it.
 Grant each on its own. `vm.copy-in` can start a VM. The two copies are local writes because the broker
 gives a workspace to no external write.
 
-It needs a vm-runner with these routes: one that takes a VM by name, copies a file by a path in the
+It needs vm-runner 0.10.0 or later, which has these routes: one that takes a VM by name, copies a file by a path in the
 query, answers a listing with `budget` and has `stop`. `ssh --list` shows the profiles of a runner
 that lists them. It needs a broker that runs components built with SDK 0.132.0.
 
