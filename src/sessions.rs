@@ -13,6 +13,20 @@ struct Listed {
     #[serde(default)]
     stopped: Vec<Stopped>,
     budget: Budget,
+    /// Every profile there is, the same for every caller. An older runner sends none.
+    #[serde(default)]
+    profiles: Vec<Profile>,
+}
+
+#[derive(Deserialize)]
+struct Profile {
+    name: String,
+    /// The sites a VM of it can reach, as the operator wrote them.
+    opens: Vec<String>,
+    /// The slots it needs a login in.
+    takes: Vec<String>,
+    #[serde(rename = "memoryMiB")]
+    memory_mib: u64,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +70,7 @@ struct Budget {
     max_sessions: u32,
 }
 
-/// The table of the caller's VMs, with the budget under it.
+/// The table of the caller's VMs, with the budget and the profiles there are under it.
 pub(crate) fn list(runner: &Runner) -> Result<String, VmError> {
     let response = runner.send(runner.request(method::GET, "/v1/sessions")?, Doing::Session)?;
     Ok(table(&json(&response)?))
@@ -122,6 +136,54 @@ fn table(listed: &Listed) -> String {
         "\nYou run {sessions_in_use} of {max_sessions} VMs.\nThis machine's VMs, everyone's together, use {memory_in_use_mib} of {memory_mib} MiB; {} MiB is free.\n",
         memory_mib.saturating_sub(*memory_in_use_mib)
     ));
+    text.push_str(&profiles(&listed.profiles));
+    text
+}
+
+/// What there is to ask for. The runner doesn't know who may start one, so the text says that a
+/// start can be refused.
+fn profiles(profiles: &[Profile]) -> String {
+    if profiles.is_empty() {
+        return String::new();
+    }
+    let memory = |profile: &Profile| profile.memory_mib.to_string();
+    let name_width = profiles.iter().map(|profile| profile.name.len()).max();
+    let memory_width = profiles.iter().map(|profile| memory(profile).len()).max();
+    let (name_width, memory_width) = (
+        name_width.unwrap_or_default(),
+        memory_width.unwrap_or_default(),
+    );
+    let mut text = "\nVMs you can ask for:\n".to_owned();
+    for profile in profiles {
+        let start = format!(
+            "  {:name_width$}  {:>memory_width$} MiB  ",
+            profile.name,
+            memory(profile)
+        );
+        let opens = match profile.opens.as_slice() {
+            [] => "no site".to_owned(),
+            sites => sites.join(", "),
+        };
+        text.push_str(&format!("{start}opens {opens}\n"));
+        let needs = match profile.takes.as_slice() {
+            [] => continue,
+            [_] => "a login",
+            _ => "logins",
+        };
+        let flags: String = profile
+            .takes
+            .iter()
+            .map(|slot| format!(" --precondition {slot}=LOGIN@SITE"))
+            .collect();
+        text.push_str(&format!(
+            "{:indent$}needs {needs}:{flags} (your logins: ssh --help)\n",
+            "",
+            indent = start.len()
+        ));
+    }
+    text.push_str(
+        "If a rule refuses a start, that is final: this person or this chat isn't allowed that VM. Say so, and don't try another name.\n",
+    );
     text
 }
 

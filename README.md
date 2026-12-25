@@ -45,6 +45,20 @@ The runner's own sentences reach the caller, with the VM's name written as `ssh`
 gives at most 64 KiB of stdout, and `ssh` says on stderr when that was cut. The broker passes on
 1 KiB of stderr, so `ssh` keeps its end. All of it is untrusted.
 
+`ssh --list` ends with every profile the runner has, the sites it opens and the logins it needs:
+
+```text
+VMs you can ask for:
+  qa      1152 MiB  opens https://*.site.example
+                    needs a login: --precondition persona=LOGIN@SITE (your logins: ssh --help)
+  travel   640 MiB  opens https://www.maps.example, https://*.maps.example
+If a rule refuses a start, that is final: this person or this chat isn't allowed that VM. Say so, and don't try another name.
+```
+
+The list is the same for everybody. Who may start a profile is for the broker's policy to say, with a
+`forbid` on the path `/v1/sessions/PROFILE.*`, after any prefix in `baseUrl`. The broker then refuses
+the command, or a copy that would start the VM, before the runner hears of it.
+
 ## Capabilities
 
 | Capability | Effect / risk | Request to the runner |
@@ -60,8 +74,8 @@ Grant each on its own. `vm.copy-in` can start a VM. The two copies are local wri
 gives a workspace to no external write.
 
 It needs a vm-runner with these routes: one that takes a VM by name, copies a file by a path in the
-query, answers a listing with `budget` and has `stop`. It needs a broker that runs components built
-with SDK 0.131.0.
+query, answers a listing with `budget` and has `stop`. `ssh --list` shows the profiles of a runner
+that lists them. It needs a broker that runs components built with SDK 0.132.0.
 
 ## Configuration
 
@@ -93,15 +107,19 @@ A login travels beside the input as `secretUse.httpBearer`; the provider sees ne
 an Authorization header. The broker needs a Cedar `secret.use` grant and a binding in its private
 secret map. Without `--secret DRN` it uses the agent's `agents.<agent>.credentials.vm`.
 
-`--precondition SLOT=DRN` starts the VM with a login at `/run/preconditions/SLOT`:
+`--precondition SLOT=DRN@SITE` starts the VM with a login at `/run/preconditions/SLOT`:
 
 ```text
-ssh --secret drn:secret:vm/runner --precondition persona=drn:secret:site/buyer qa -- browse open https://site.example
+ssh --precondition persona=drn:secret:site/buyer@https://pr-12.site.example qa -- browse open https://pr-12.site.example
 ```
 
-It goes only with a command, repeats for another slot and needs `--secret` with the runner's secret.
-The slots and DRNs travel as `secretUse.vmPreconditions`, never in the input. The broker signs each
-login and adds it to the request, so the provider never sees one. For each login, the operator lists
+It goes only with a command and repeats for another slot. `SITE` is the one site the login is for:
+`https://` and a host, with an optional port. The broker checks it against the login's own sites and
+signs a login for that site alone. A login for a single site needs no `@SITE`. The broker adds the
+runner's login; `--secret` names another.
+
+The slots, DRNs and sites travel as `secretUse.vmPreconditions`, never in the input. The broker signs
+each login and adds it to the request, so the provider never sees one. For each login, the operator lists
 its DRN under `agents.<agent>.credentials.vm.pick`, binds it to `vm.exec` with sink `vmPrecondition`,
 `POST`, the runner's host, its `/v1/sessions` path prefix and one injection, and permits `secret.use`
 on it where `context.sink == "vmPrecondition"`. The runner's secret is listed too, as the default or

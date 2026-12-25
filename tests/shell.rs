@@ -1,0 +1,101 @@
+//! The agent's shell with `ssh` in it. The shell runs a script in a process of its own, which is this
+//! program started again, so this test has a `main` and no harness.
+
+#[allow(dead_code)] // `commands.rs` uses the rest.
+mod support;
+
+use dekopon_process::{Limits, ShellThreads, TreeContext};
+use dekopon_shell::{
+    CapabilityCallResult, CapabilityInvoker, CommandProposal, Interpreter, RunCall, RunResult,
+    Streams,
+};
+use std::{num::NonZeroU8, process::ExitCode};
+use support::{Answer, Lab, executed};
+
+dekopon_shell::script_allocator!();
+
+fn main() -> ExitCode {
+    if let Some(code) = dekopon_shell::run_script_process_if_requested(limit_allocator) {
+        return code;
+    }
+    dekopon_shell::set_worker_executable(std::env::current_exe().unwrap()).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(a_script_branches_on_the_commands_status_and_pipes_its_output());
+    println!("a_script_branches_on_the_commands_status_and_pipes_its_output ... ok");
+    ExitCode::SUCCESS
+}
+
+/// The agent's shell, with the lab's broker behind its command words.
+struct Shell {
+    lab: Lab,
+    runtime: tokio::runtime::Handle,
+}
+
+impl CapabilityInvoker for Shell {
+    fn granted(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn command_words(&self) -> Vec<String> {
+        vec!["ssh".into(), "scp".into()]
+    }
+
+    fn run(&self, call: RunCall, streams: Streams, _: &TreeContext) -> RunResult {
+        let argv: Vec<_> = call.argv.iter().map(ToString::to_string).collect();
+        let Streams { stdin, stdout } = streams;
+        let ran = self
+            .runtime
+            .block_on(self.lab.call(&call.word, &argv, stdin, stdout, None));
+        assert_eq!(ran.stdout, "", "a page or a refusal of the grammar");
+        RunResult::Returned(match NonZeroU8::new(ran.status) {
+            None if ran.stderr.is_empty() => CapabilityCallResult::Succeeded,
+            None => CapabilityCallResult::SucceededWithStderr(ran.stderr),
+            Some(status) => CapabilityCallResult::Exited {
+                status,
+                stderr: ran.stderr,
+            },
+        })
+    }
+
+    fn invoke(&self, _: CommandProposal, _: Streams, _: &TreeContext) -> CapabilityCallResult {
+        panic!("every call here is a command word")
+    }
+}
+
+async fn a_script_branches_on_the_commands_status_and_pipes_its_output() {
+    let lab = Lab::new(|seen| {
+        let request = seen.json();
+        Answer::json(
+            200,
+            match request["argv"][0].as_str().unwrap() {
+                "false" => executed(1, "", ""),
+                "cat" => executed(0, request["stdin"].as_str().unwrap(), ""),
+                "warn" => executed(0, "", "careful\n"),
+                other => panic!("the VM has no {other}"),
+            },
+        )
+    })
+    .await;
+    let runtime = tokio::runtime::Handle::current();
+    let threads = ShellThreads::new(16, runtime.clone());
+    let shell = Shell { lab, runtime };
+    let outputs = tokio::task::spawn_blocking(move || {
+        [
+            "ssh a -- false || echo no",
+            "printf 'b\\na\\n' | ssh a -- cat | sort",
+            "ssh a -- warn && echo yes",
+        ]
+        .map(|script| {
+            Interpreter::new(Limits::default(), threads.clone())
+                .run(script, &shell)
+                .output
+        })
+    })
+    .await
+    .unwrap();
+    // The blank line is the empty stderr of `false`, which the SDK ends with a newline.
+    assert_eq!(outputs[0].trim_start_matches('\n'), "no");
+    assert_eq!(outputs[1], "a\nb");
+    assert_eq!(outputs[2], "careful\nyes");
+}

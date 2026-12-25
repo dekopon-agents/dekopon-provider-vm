@@ -23,27 +23,13 @@ serverLimits:
 assets:
   rootPath: /var/lib/dekopon/assets
   maxInFlightBytes: 134217728
-# The broker has no default for a limit here, so all of them are named.
+# The broker requires all four limits.
 storage:
   rootPath: /var/lib/dekopon/storage
   maxRootBytes: 2147483648
-  maxNamespaces: 4096
   maxNamespaceBytes: 67108864
-  maxFilesPerNamespace: 64
   maxFileBytes: 16777216
   maxOpenHandles: 256
-  maxHandlesPerInvocation: 32
-  maxHostCallsPerInvocation: 4096
-  maxReadBytesPerCall: 262144
-  maxReadBytesPerInvocation: 16777216
-  maxWriteBytesPerCall: 16777216
-  maxWriteBytesPerInvocation: 16777216
-  maxEntropyBytesPerCall: 256
-  maxEntropyBytesPerInvocation: 4096
-  lockTimeoutMs: 5000
-  finalizationBudgetMs: 5000
-  maxActiveInvocations: 64
-  startupMaxEntries: 100000
 # The login each command uses unless it names another with --secret.
 agents:
   example-agent:

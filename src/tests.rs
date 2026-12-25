@@ -238,7 +238,7 @@ fn a_login_is_named_beside_the_input_and_once() {
     ] {
         assert_eq!(
             refused(line),
-            "ssh: --secret requires one bare secret DRN\n",
+            "ssh: --secret requires one bare secret DRN; `ssh --help` lists your logins\n",
             "{line}"
         );
     }
@@ -247,45 +247,64 @@ fn a_login_is_named_beside_the_input_and_once() {
 const LOGIN: &str = "--precondition persona=drn:secret:site/buyer";
 
 #[test]
-fn a_vm_starts_with_the_logins_that_are_named() {
+fn a_vm_starts_with_the_logins_that_are_named_each_for_its_site() {
+    const SITE: &str = "https://pr-12.site.example";
     for (line, expected) in [
         (
-            format!("ssh --secret {SECRET} {LOGIN} qa -- pwd"),
-            &[("persona", "drn:secret:site/buyer")][..],
+            format!("ssh {LOGIN} qa -- pwd"),
+            &[("persona", "drn:secret:site/buyer", None)][..],
+        ),
+        (
+            format!("ssh {LOGIN}@{SITE} qa -- pwd"),
+            &[("persona", "drn:secret:site/buyer", Some(SITE))],
         ),
         (
             format!(
-                "ssh {LOGIN} qa --precondition Slot_2-b=drn:secret:site/seller --secret {SECRET} -- pwd"
+                "ssh {LOGIN}@{SITE} qa --precondition Slot_2-b=drn:secret:site/seller@https://b.example:8443 -- pwd"
             ),
             &[
-                ("persona", "drn:secret:site/buyer"),
-                ("Slot_2-b", "drn:secret:site/seller"),
+                ("persona", "drn:secret:site/buyer", Some(SITE)),
+                (
+                    "Slot_2-b",
+                    "drn:secret:site/seller",
+                    Some("https://b.example:8443"),
+                ),
             ],
         ),
     ] {
-        let CommandRunOutcome::Proposed {
-            capability,
-            input,
-            secret_use,
-        } = run(&line, false)
-        else {
-            panic!("{line} proposes nothing");
-        };
-        assert_eq!(capability.as_str(), "vm.exec");
-        assert!(!input.to_string().contains("drn:"));
-        assert_eq!(
-            secret_use,
-            Some(SecretUseProposal::VmPreconditions {
-                secret: SECRET.parse().unwrap(),
-                preconditions: expected
-                    .iter()
-                    .map(|(name, secret)| VmPrecondition {
-                        name: (*name).into(),
-                        secret: secret.parse().unwrap(),
-                    })
-                    .collect(),
+        let preconditions: Vec<_> = expected
+            .iter()
+            .map(|(name, secret, site)| VmPrecondition {
+                name: (*name).into(),
+                secret: secret.parse().unwrap(),
+                site: site.map(Into::into),
             })
-        );
+            .collect();
+        for (line, expected) in [
+            (
+                line.replacen("ssh", &format!("ssh --secret {SECRET}"), 1),
+                SecretUseProposal::VmPreconditions {
+                    secret: SECRET.parse().unwrap(),
+                    preconditions: preconditions.clone(),
+                },
+            ),
+            (
+                line,
+                SecretUseProposal::VmPreconditionsWithDefault { preconditions },
+            ),
+        ] {
+            let CommandRunOutcome::Proposed {
+                capability,
+                input,
+                secret_use,
+            } = run(&line, false)
+            else {
+                panic!("{line} proposes nothing");
+            };
+            assert_eq!(capability.as_str(), "vm.exec");
+            assert!(!input.to_string().contains("drn:"));
+            assert_eq!(secret_use, Some(expected), "{line}");
+        }
     }
     // After `--` it is the command's.
     assert_eq!(
@@ -297,13 +316,12 @@ fn a_vm_starts_with_the_logins_that_are_named() {
 #[test]
 fn a_refused_precondition_says_everything_to_fix() {
     use command::{
-        PRECONDITION_FORM as FORM, PRECONDITION_REPEATED as REPEATED,
-        PRECONDITION_SECRET as NEEDS_SECRET, PRECONDITION_SLOT as SLOT,
+        PRECONDITION_FORM as FORM, PRECONDITION_REPEATED as REPEATED, PRECONDITION_SITE as SITE,
+        PRECONDITION_SLOT as SLOT,
     };
-    assert_eq!(refused(&format!("ssh {LOGIN} qa -- pwd")), NEEDS_SECRET);
     assert_eq!(
         refused(&format!(
-            "ssh --secret {SECRET} {LOGIN} --precondition persona=drn:secret:site/seller qa -- pwd"
+            "ssh {LOGIN} --precondition persona=drn:secret:site/seller qa -- pwd"
         )),
         REPEATED
     );
@@ -319,22 +337,45 @@ fn a_refused_precondition_says_everything_to_fix() {
         &long,
     ] {
         assert_eq!(
-            refused(&format!(
-                "ssh --secret {SECRET} --precondition {malformed} qa -- pwd"
-            )),
+            refused(&format!("ssh --precondition {malformed} qa -- pwd")),
             SLOT,
             "{malformed}"
         );
     }
-    assert_eq!(
-        refused(&format!("ssh --secret {SECRET} --precondition")),
-        SLOT
-    );
+    assert_eq!(refused("ssh --precondition"), SLOT);
+    for site in [
+        "",
+        "pr-12.site.example",
+        "http://pr-12.site.example",
+        "HTTPS://pr-12.site.example",
+        "https://",
+        "https://:443",
+        "https://pr-12.site.example:",
+        "https://pr-12.site.example:https",
+        "https://pr-12.site.example/",
+        "https://pr-12.site.example/cart",
+        "https://pr-12.site.example?key=hidden",
+        "https://pr-12.site.example#hidden",
+        "https://hidden@pr-12.site.example",
+        "https://pr-12.site.example@https://pr-13.site.example",
+        // As `ssh --list` shows a family.
+        "https://*.site.example",
+        "https://pr-12.site.example ",
+    ] {
+        assert_eq!(
+            refused(&format!(
+                "ssh --precondition 'persona=drn:secret:site/buyer@{site}' qa -- pwd"
+            )),
+            SITE,
+            "{site}"
+        );
+    }
+    assert!(SITE.contains("SLOT=DRN@https://NAME.site.example"));
     assert_eq!(
         refused(&format!(
-            "ssh {LOGIN} {LOGIN} --precondition persona qa -- pwd"
+            "ssh {LOGIN} {LOGIN}@site.example --precondition persona qa -- pwd"
         )),
-        [SLOT, REPEATED, NEEDS_SECRET].concat()
+        [SLOT, SITE, REPEATED].concat()
     );
     for form in [
         "ssh --list",
@@ -355,7 +396,7 @@ fn the_flags_that_went_are_refused_with_the_usage() {
         assert_eq!(
             refused(&format!("ssh {flag} x qa -- true")),
             format!(
-                "ssh: there is no option {flag}\nusage: ssh [--timeout SECONDS] [--secret DRN [--precondition SLOT=DRN]...] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n"
+                "ssh: there is no option {flag}\nusage: ssh [--timeout SECONDS] [--secret DRN] [--precondition SLOT=DRN[@SITE]]... VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n"
             )
         );
     }
@@ -399,6 +440,14 @@ fn each_word_has_a_page_that_reaches_an_agent_whole() {
         assert_eq!((stdout.as_str(), stderr.as_str()), (page, ""));
         assert!(alias.len() + page.len() <= 2_048);
     }
+    for told in [
+        "`ssh --list` shows each PROFILE",
+        "`ssh --help` lists your logins",
+        "If a rule refuses a start, it's final",
+    ] {
+        assert!(command::SSH_HELP.contains(told), "{told}");
+    }
+    assert!(!command::SSH_HELP.contains("instructions"));
     assert!(command::SSH_HELP.contains("\n`ffmpeg` and `node` are in the VM too."));
     // After `--` it is the command's.
     assert_eq!(
