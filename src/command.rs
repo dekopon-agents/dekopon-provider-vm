@@ -51,14 +51,14 @@ Exit status, besides the command's own:
 
 The `vm` skill lists the browser's commands, so start no VM to look them up.
 `ffmpeg` and `node` are in the VM too. `scp --help` copies files.
---secret DRN names the runner's login, if the default won't do.
+--secret DRN names another login for the runner.
 
---precondition SLOT=DRN@SITE starts the VM with a login for that site, in
-/run/preconditions/SLOT, or says why not. `ssh --help` lists your logins; leave
-out @SITE if yours is for one site:
+--precondition SLOT=DRN@SITE first signs the VM's browser in to SITE, the one you'll
+open: no login page, no file. `ssh --help` lists your logins; leave out @SITE if
+yours is for one site:
   ssh --precondition persona=drn:secret:site/buyer@https://pr-12.site.example qa -- pwd
-Only a start takes a login, good for up to five minutes. Repeat it for another
-slot. For another persona, close the VM first.
+Repeat it per slot. Send it at each start, and on a running VM to sign in again or
+as someone else. If the site refuses, nothing runs.
 ";
 pub(crate) const SCP_HELP: &str = "\
 scp: copy one file into or out of a VM.
@@ -117,7 +117,7 @@ fn bearer(secret: SecretDrn) -> SecretUseProposal {
     SecretUseProposal::HttpBearer { secret }
 }
 
-/// The bearer alone, or the logins a VM starts with; the broker adds the runner's bearer where
+/// The bearer alone, or the logins a command brings; the broker adds the runner's bearer where
 /// none is named. A refusal holds every line to fix.
 fn secret_use(
     verb: Verb,

@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Use when a task needs a small VM through ssh or scp, to run commands, open or film a web page, start one with a test login, copy files in or out, or list, stop and close VMs.
+description: Use when a task needs a small VM through ssh or scp, to run commands, open or film a web page, open a test site already signed in, copy files in or out, or list, stop and close VMs.
 ---
 
 # vm: run commands, browse, record and copy files
@@ -23,24 +23,37 @@ ssh PROFILE/buyer -- uname -a
 
 ## Start with a login
 
-Do this before anything else when `ssh --list` says that the VM needs a login. The login is there only
-if the VM is started with it, and any command can be the one that starts it. So put the flag on the
-first:
+When `ssh --list` says that the VM needs a login, put the flag on the command that starts it:
 
 ```text
 ssh --precondition SLOT=DRN@SITE PROFILE/buyer -- browse open ADDRESS
 ```
 
+This signs the VM's browser in to the site before the command runs, so the page opens signed in. There
+is no login page to fill in and no file to read.
+
 `ssh --list` prints the flag with the `SLOT` filled in. `DRN` is a login from `ssh --help`, which also
 says what sites it is for. `SITE` is the one site you will open: its https address up to the end of the
 host, with no slash after it. The login is good only there. Leave out `@SITE` when the help gives the
-login a single site and not a family with a `*`. Repeat `--precondition` for another slot. `scp` can't
-start a VM with a login.
+login a single site and not a family with a `*`. Repeat `--precondition` for another slot.
 
-The VM starts with the login in the file `/run/preconditions/SLOT`, or the message gives every reason
-it couldn't. Fix what the reasons name; where one says to try again, run the same command again. The
-login lasts at most five minutes, so log in at once. To switch persona, use another label, or
-`ssh --close` the VM and start it with the other login.
+Any command can carry the flag, on a running VM too. Put it on your next command:
+
+- when the VM was stopped or has ended: each start is signed out and needs every login again;
+- to become someone else: name the other login;
+- when the site has signed you out.
+
+`scp` can't carry a login, so start such a VM with a command.
+
+If a sign-in fails, the command doesn't run. The message has a line for each slot that failed, with the
+site's status, whether to run the same command again, and the reason, often in the site's own words:
+
+```text
+ssh: not run: precondition failed
+  SLOT: refused (status 401); don't run the same command again: the login was already used
+```
+
+Run the same command again only if every line says so. Otherwise fix what the reasons name first.
 
 ## Browse
 
