@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-25
+
 - `ssh --list` ends with the VMs there are: each profile's memory, the sites it opens and the login it needs. It needs a vm-runner that lists `profiles`; with an older one the list ends at the budget.
 - `ssh --precondition SLOT=DRN@SITE` asks for a login that is good for one site. `--secret` is no longer needed beside it: the broker adds the runner's login.
 - The help, the skills and the messages send an agent to `ssh --list` for VMs and `ssh --help` for logins, not to its instructions.
