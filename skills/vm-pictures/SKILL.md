@@ -5,9 +5,9 @@ description: Read before making a chart, a diagram, a cartoon or a filmed web pa
 
 # GIFs and clips made in a VM
 
-Use this for anything code can draw: charts, words, shapes, a simple cartoon figure, a movement along a path. Axes stand still, text is sharp, and the loop has no jump. For a painted or photographic look use `image`, if you have it. To join, cut or shrink pictures from the chat use `raster`: they can't be copied into a VM.
+Use this for anything code can draw: charts, words, shapes, a simple cartoon figure, a movement along a path. Axes stand still, text is sharp, and the loop has no jump. For a painted or photographic look use `image`, if you have it. To join, cut or shrink pictures from the chat use `raster`. To work on one in the VM, copy it in: `scp chat-asset:3 PROFILE:photo.png`.
 
-Below, PROFILE is the VM your instructions name. If they give a `--secret DRN`, put it straight after `ssh`. NAME is a name you pick for the result, such as `sales-1`. `ffmpeg -n` refuses a name that is taken, so pick a new one for each try: after `already exists` that file is still the old one, even though the command goes on.
+Below, PROFILE is the VM your instructions name. If they give a `--secret DRN`, put it straight after `ssh` or `scp`. NAME is a name you pick for the result, such as `sales-1`. `ffmpeg -n` refuses a name that is taken, so pick a new one for each try: after `already exists` that file is still the old one, even though the command goes on.
 
 ## Draw the frames as SVG: ffmpeg reads them
 
@@ -27,8 +27,8 @@ make('-filter_complex "split[a][b];[a]palettegen[p];[b][p]paletteuse" -loop 0', 
 make(`-vf "select=not(mod(n\\,${Math.ceil(FRAMES / 6)})),scale=400:-1,tile=3x2" -frames:v 1`, '-look.png');
 console.log(fs.statSync(OUT + '.gif').size);
 JS
-ssh --artifacts PROFILE NAME-look.png
-ssh --artifacts PROFILE NAME.gif
+scp PROFILE:/artifacts/NAME-look.png
+scp PROFILE:/artifacts/NAME.gif
 ```
 
 `NAME-look.png` is six of the frames in one picture. Look at it, not at the GIF, which a model can't open. Then `asset send` the GIF.
@@ -43,7 +43,7 @@ Film it with `browse record` (the `vm` skill), then make the GIF from its CLIP.m
 
 ```sh
 ssh PROFILE -- sh -c 'cd /artifacts && d=$(mktemp -d /tmp/palette-XXXXXX) && ffmpeg -n -loglevel error -i CLIP.mp4 -vf fps=8,scale=800:-1,palettegen $d/p.png && ffmpeg -n -loglevel error -i CLIP.mp4 -i $d/p.png -lavfi "fps=8,scale=800:-1[v];[v][1:v]paletteuse" -loop 0 NAME.gif && ls -l NAME.gif'
-ssh --artifacts PROFILE NAME.gif
+scp PROFILE:/artifacts/NAME.gif
 ```
 
 A file can be 8 MiB at most. Over that, lower `fps`, then `scale`.

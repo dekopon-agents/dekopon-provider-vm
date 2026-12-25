@@ -13,6 +13,22 @@ jobs:
   ci:
     uses: dekopon-agents/provider-workflows/.github/workflows/ci.yml@main
 
+  # The skill lists browse's commands, and a test holds it to the checked-in copy of the help. This
+  # holds the copy to the runner. To pass again, take the new help and update the skill.
+  browse-help:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the checked-in browse help with vm-runner's main
+        run: |
+          set -euo pipefail
+          curl -sSf --retry 3 https://raw.githubusercontent.com/dekopon-agents/vm-runner/main/images/guest/browse |
+            sed -n '/^const HELP = `/,/^`;/p' |
+            sed -e '1s/^const HELP = `//' -e '$d' |
+            diff tests/fixtures/browse-help.txt -
+
   measure:
     needs: ci
     uses: dekopon-agents/provider-workflows/.github/workflows/size-measure.yml@main

@@ -1,14 +1,21 @@
-@id("example-vm-commands")
+@id("example-vm-exec")
 permit(
     principal == Dekopon::Principal::"example-caller",
-    action in [Dekopon::Action::"vm.exec", Dekopon::Action::"vm.job.get", Dekopon::Action::"vm.artifact.read"],
+    action == Dekopon::Action::"vm.exec",
     resource == Dekopon::Provider::"vm"
 ) when { context has agent && context.agent == "example-agent" };
 
-@id("example-vm-job-cancel")
+@id("example-vm-copy-in")
 permit(
     principal == Dekopon::Principal::"example-caller",
-    action == Dekopon::Action::"vm.job.cancel",
+    action == Dekopon::Action::"vm.copy-in",
+    resource == Dekopon::Provider::"vm"
+) when { context has agent && context.agent == "example-agent" };
+
+@id("example-vm-copy-out")
+permit(
+    principal == Dekopon::Principal::"example-caller",
+    action == Dekopon::Action::"vm.copy-out",
     resource == Dekopon::Provider::"vm"
 ) when { context has agent && context.agent == "example-agent" };
 
@@ -16,6 +23,13 @@ permit(
 permit(
     principal == Dekopon::Principal::"example-caller",
     action == Dekopon::Action::"vm.session.list",
+    resource == Dekopon::Provider::"vm"
+) when { context has agent && context.agent == "example-agent" };
+
+@id("example-vm-session-stop")
+permit(
+    principal == Dekopon::Principal::"example-caller",
+    action == Dekopon::Action::"vm.session.stop",
     resource == Dekopon::Provider::"vm"
 ) when { context has agent && context.agent == "example-agent" };
 
@@ -33,5 +47,5 @@ permit(
     resource == Dekopon::Secret::"drn:secret:vm/token"
 ) when {
     context.provider == "vm" && context.sink == "httpBearer"
-    && ["vm.exec", "vm.job.get", "vm.job.cancel", "vm.artifact.read", "vm.session.list", "vm.session.close"].contains(context.capability)
+    && ["vm.exec", "vm.copy-in", "vm.copy-out", "vm.session.list", "vm.session.stop", "vm.session.close"].contains(context.capability)
 };
