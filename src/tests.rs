@@ -444,9 +444,15 @@ fn each_word_has_a_page_that_reaches_an_agent_whole() {
         "`ssh --list` shows each PROFILE",
         "`ssh --help` lists your logins",
         "If a rule refuses a start, it's final",
+        "signs the VM's browser in to SITE",
+        "no login page, no file.",
+        "Send it at each start, and on a running VM to sign in again or\nas someone else.",
+        "If the site refuses, nothing runs.",
     ] {
         assert!(command::SSH_HELP.contains(told), "{told}");
     }
+    // A login is in no file of the VM.
+    assert!(!command::SSH_HELP.contains("/run/"));
     assert!(!command::SSH_HELP.contains("instructions"));
     assert!(command::SSH_HELP.contains("\n`ffmpeg` and `node` are in the VM too."));
     // After `--` it is the command's.

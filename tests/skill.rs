@@ -118,6 +118,30 @@ fn the_skills_send_an_agent_to_the_list_and_the_help_and_not_to_its_instructions
     }
 }
 
+/// The login never enters the VM, so an agent that looks for it there finds nothing.
+#[test]
+fn the_skill_and_the_readme_say_that_a_login_signs_the_browser_in() {
+    for (name, text) in [
+        ("skill", SKILLS[0].1),
+        ("README", include_str!("../README.md")),
+    ] {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for told in [
+            "signs the VM's browser in to",
+            "before the command runs",
+            "no login page to fill in and no file to read",
+            "ny command can carry",
+            "on a running VM too",
+            "to become someone else",
+            "the command doesn't run",
+            "refused (status 401); don't run the same command again: the login was already used",
+        ] {
+            assert!(text.contains(told), "{name}: {told}");
+        }
+        assert!(!text.contains("/run/"), "{name}");
+    }
+}
+
 #[test]
 fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
     for (name, text, least) in SKILLS {

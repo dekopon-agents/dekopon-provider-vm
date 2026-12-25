@@ -75,7 +75,8 @@ gives a workspace to no external write.
 
 It needs vm-runner 0.10.0 or later, which has these routes: one that takes a VM by name, copies a file by a path in the
 query, answers a listing with `budget` and has `stop`. `ssh --list` shows the profiles of a runner
-that lists them. It needs a broker that runs components built with SDK 0.132.0.
+that lists them. `--precondition` needs the vm-runner release after 0.10.0, the first that signs the
+browser in from outside the VM. It needs a broker that runs components built with SDK 0.132.0.
 
 ## Configuration
 
@@ -107,14 +108,17 @@ A login travels beside the input as `secretUse.httpBearer`; the provider sees ne
 an Authorization header. The broker needs a Cedar `secret.use` grant and a binding in its private
 secret map. Without `--secret DRN` it uses the agent's `agents.<agent>.credentials.vm`.
 
-`--precondition SLOT=DRN@SITE` starts the VM with a login at `/run/preconditions/SLOT`:
+`--precondition SLOT=DRN@SITE` signs the VM's browser in to `SITE` before the command runs. There is no
+login page to fill in and no file to read:
 
 ```text
 ssh --precondition persona=drn:secret:site/buyer@https://pr-12.site.example qa -- browse open https://pr-12.site.example
 ```
 
-It goes only with a command and repeats for another slot. `SITE` is the one site the login is for:
-`https://` and a host, with an optional port. The broker checks it against the login's own sites and
+Any command can carry it, on a running VM too: to become someone else, or after the site's own logout,
+send the next command with a login. The command that starts a VM, a stopped one included, needs every
+login its profile names. `scp` carries none. Repeat the flag for another slot. `SITE` is the one site
+the login is for: `https://` and a host, with an optional port. The broker checks it against the login's own sites and
 signs a login for that site alone. A login for a single site needs no `@SITE`. The broker adds the
 runner's login; `--secret` names another.
 
@@ -123,8 +127,17 @@ each login and adds it to the request, so the provider never sees one. For each 
 its DRN under `agents.<agent>.credentials.vm.pick`, binds it to `vm.exec` with sink `vmPrecondition`,
 `POST`, the runner's host, its `/v1/sessions` path prefix and one injection, and permits `secret.use`
 on it where `context.sink == "vmPrecondition"`. The runner's secret is listed too, as the default or
-a pick. A refused login names its slot, and no request reaches vm-runner. When vm-runner answers
-`precondition_failed`, `ssh` prints a line for each slot.
+a pick. A login that the broker refuses names its slot, and no request reaches vm-runner.
+
+When a sign-in fails, the command doesn't run, and the VM stays as it was. `ssh` prints a line for each
+slot that failed: the site's status, whether to run the same command again, and the site's words,
+shortened to fit the broker's 1 KiB:
+
+```text
+ssh: not run: precondition failed
+  persona: refused (status 401); don't run the same command again: the login was already used
+  admin: refused (status 503); run the same command again, it brings a new login: Back in a minute
+```
 
 ## Build and checks
 
