@@ -313,7 +313,7 @@ const TIMED_OUT: u8 = 124;
 
 /// What the broker passes on of a call's stderr. It cuts the end off, where a compiler or a script
 /// says what went wrong.
-const STDERR: usize = 1_024;
+pub(crate) const STDERR: usize = 1_024;
 
 /// The provider's own lines, then the command's stderr or as much of its end as fits.
 fn with_stderr(mut lines: String, stderr: &str, vm: &VmName) -> String {

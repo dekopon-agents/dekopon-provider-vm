@@ -40,6 +40,11 @@ async fn changing() -> (Lab, Arc<Mutex<(u16, Value)>>) {
     (lab, slot)
 }
 
+/// The runner's answer when a login is missing or did not sign the VM in.
+fn unmet(preconditions: Value) -> Value {
+    json!({"outcome":"not_executed","reason":"precondition_failed","preconditions":preconditions})
+}
+
 async fn serving(bytes: &'static [u8]) -> Lab {
     Lab::new(move |_| Answer::file(bytes)).await
 }
@@ -305,8 +310,24 @@ async fn what_did_not_run_says_why_in_the_runners_words() {
         ),
         (
             200,
-            json!({"outcome":"not_executed","reason":"precondition_failed","preconditions":[{"name":"site","kind":"jwt","stage":"verify","code":"missing","retryable":false},{"name":"shop","kind":"jwt","stage":"push","code":"push_failed","retryable":true}]}),
-            "ssh: not run: precondition failed\n  site: missing\n  shop: push failed; try again",
+            unmet(json!([{"name":"persona","kind":"jwt","stage":"sign_in","code":"refused","retryable":false,"status":401,"message":"the login was already used"}])),
+            "ssh: not run: precondition failed\n  persona: refused (status 401); don't run the same command again: the login was already used",
+        ),
+        (
+            200,
+            unmet(json!([
+                {"name":"persona","kind":"jwt","stage":"sign_in","code":"refused","retryable":true,"status":503,"message":"Back in\r\n  a minute\n"},
+                {"name":"shop","kind":"jwt","stage":"sign_in","code":"unreachable","retryable":true,"message":"the site could not be reached: deadline has elapsed; send the command again with a new login"},
+                {"name":"admin","kind":"jwt","stage":"sign_in","code":"no_session","retryable":false,"status":200,"message":"the site answered 200 OK and set no _site_session cookie: hello stranger"},
+                {"name":"mute","kind":"jwt","stage":"sign_in","code":"refused","retryable":false,"status":403,"message":""},
+                {"name":"site","kind":"jwt","stage":"verify","code":"missing","retryable":false}
+            ])),
+            "ssh: not run: precondition failed
+  persona: refused (status 503); run the same command again, it brings a new login: Back in a minute
+  shop: unreachable; run the same command again, it brings a new login: the site could not be reached: deadline has elapsed; send the command again with a new login
+  admin: no session (status 200); don't run the same command again: the site answered 200 OK and set no _site_session cookie: hello stranger
+  mute: refused (status 403); don't run the same command again
+  site: missing; don't run the same command again",
         ),
         (
             502,
@@ -333,6 +354,48 @@ async fn what_did_not_run_says_why_in_the_runners_words() {
         assert_ran(&lab.run("ssh qa/buyer -- true").await, 255, "", stderr);
         sent += 1;
         assert_eq!(lab.lines().len(), sent, "nothing is tried again");
+    }
+}
+
+/// The broker passes on 1 KiB, and a site can answer a login with a whole page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sites_long_words_push_out_no_slot_and_no_advice() {
+    let page = "<p>é sorry</p>\n".repeat(280);
+    let failed = |name: &str, status: u16, message: &str| json!({"name":name,"kind":"jwt","stage":"sign_in","code":"refused","retryable":status >= 500,"status":status,"message":message});
+    let lab = answering(
+        200,
+        unmet(json!([
+            failed("persona", 401, "already used"),
+            failed("shop", 502, &page),
+            failed("admin", 403, &page),
+        ])),
+    )
+    .await;
+    let ran = lab.run("ssh qa -- true").await;
+    assert_eq!((ran.status, ran.stdout.as_str()), (255, ""));
+    let text = ran.stderr.strip_suffix('\n').unwrap();
+    assert!(
+        (1_000..=1_024).contains(&ran.stderr.len()),
+        "{}",
+        ran.stderr.len()
+    );
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 4, "{text}");
+    assert_eq!(
+        lines[1],
+        "  persona: refused (status 401); don't run the same command again: already used"
+    );
+    for (line, start) in [
+        (
+            lines[2],
+            "  shop: refused (status 502); run the same command again, it brings a new login: <p>é sorry</p> <p>é",
+        ),
+        (
+            lines[3],
+            "  admin: refused (status 403); don't run the same command again: <p>é sorry</p> <p>é",
+        ),
+    ] {
+        assert!(line.starts_with(start) && line.ends_with('…'), "{line}");
     }
 }
 

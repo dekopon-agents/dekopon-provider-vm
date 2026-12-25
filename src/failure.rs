@@ -1,5 +1,6 @@
 //! Every way a call can fail, with the sentence and exit status an agent gets.
 
+use crate::STDERR;
 use crate::command::MAX_BYTES;
 use crate::copy::LIMIT;
 use dekopon_provider_sdk::asset::AssetError;
@@ -7,6 +8,7 @@ use dekopon_provider_sdk::provider::endpoint::InvalidBase;
 use dekopon_provider_sdk::provider::workspace::{Failure as Cause, QuotaRefusal, StorageError};
 use dekopon_provider_sdk::provider::{Code, Failure, HttpBuildError, HttpError, HttpErrorCode};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::fmt;
 use std::num::NonZeroU8;
 use std::string::FromUtf8Error;
@@ -64,12 +66,64 @@ const fn may_have_arrived(code: HttpErrorCode) -> bool {
     }
 }
 
-/// A login a VM's profile needs and did not get.
+/// A login that is missing, or that did not sign the VM in.
 #[derive(Debug, Deserialize)]
 pub struct Unmet {
     name: String,
     code: String,
     retryable: bool,
+    /// What the site answered, if it did.
+    status: Option<u16>,
+    /// The runner's words or, for a site that refused, up to 4 KiB of the site's own.
+    message: Option<String>,
+}
+
+impl Unmet {
+    /// The slot, what happened and what to do, and then the words, on one line.
+    fn line(&self) -> (String, String) {
+        let mut told = format!("\n  {}: {}", self.name, self.code.replace('_', " "));
+        if let Some(status) = self.status {
+            told.push_str(&format!(" (status {status})"));
+        }
+        told.push_str(if self.retryable {
+            "; run the same command again, it brings a new login"
+        } else {
+            "; don't run the same command again"
+        });
+        let mut words = String::new();
+        for word in self.message.iter().flat_map(|text| text.split_whitespace()) {
+            words.push_str(if words.is_empty() { ": " } else { " " });
+            words.push_str(word);
+        }
+        (told, words)
+    }
+}
+
+/// A line for each slot. The words share what `room` the rest leaves, so none pushes out a slot.
+fn unmet_lines(unmet: &[Unmet], room: usize) -> String {
+    let lines: Vec<_> = unmet.iter().map(Unmet::line).collect();
+    let told: usize = lines.iter().map(|(told, _)| told.len()).sum();
+    let mut room = room.saturating_sub(told);
+    let mut text = String::new();
+    for (left, (told, words)) in (1..=lines.len()).rev().zip(&lines) {
+        let words = shortened(words, room / left);
+        room -= words.len();
+        text.push_str(told);
+        text.push_str(&words);
+    }
+    text
+}
+
+/// `text`, or as much of its start as fits in `room` bytes with a mark that it was cut.
+fn shortened(text: &str, room: usize) -> Cow<'_, str> {
+    const CUT: &str = "…";
+    if text.len() <= room {
+        return text.into();
+    }
+    match room.checked_sub(CUT.len()) {
+        Some(room) => format!("{}{CUT}", &text[..text.floor_char_boundary(room)]).into(),
+        None => "".into(),
+    }
 }
 
 /// Why a call failed. The provider never sees a credential, so none can be here.
@@ -193,24 +247,17 @@ impl fmt::Display for VmError {
                 message,
                 unmet,
             } => {
-                f.write_str(match doing {
+                let mut told = String::from(match doing {
                     Doing::Run | Doing::Session => "ssh: not run: ",
                     Doing::CopyIn | Doing::CopyOut => "scp: not copied: ",
-                })?;
+                });
                 match message {
-                    Some(message) => f.write_str(message)?,
-                    None => f.write_str(&reason.replace('_', " "))?,
+                    Some(message) => told.push_str(message),
+                    None => told.push_str(&reason.replace('_', " ")),
                 }
-                for Unmet {
-                    name,
-                    code,
-                    retryable,
-                } in unmet
-                {
-                    let next = if *retryable { "; try again" } else { "" };
-                    write!(f, "\n  {name}: {}{next}", code.replace('_', " "))?;
-                }
-                Ok(())
+                // The SDK's newline takes the last byte.
+                let room = (STDERR - 1).saturating_sub(told.len());
+                write!(f, "{told}{}", unmet_lines(unmet, room))
             }
             Self::Unknown { doing, message } => match doing.unsure() {
                 Some(unsure) => write!(f, "{}: {unsure}: {message}", doing.word()),
