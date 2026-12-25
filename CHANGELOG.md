@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-25
+
 This release breaks every old form but `ssh PROFILE -- COMMAND...`, and what that one prints. It needs
-a vm-runner that takes a VM by name (`/v1/sessions/{profile}.{name}/exec`, `/files`, `/stop`) and
-answers a listing with `budget`, and a broker for components built with SDK 0.131.0. Deploy the three
+vm-runner 0.10.0, which takes a VM by name (`/v1/sessions/{profile}.{name}/exec`, `/files`, `/stop`)
+and answers a listing with `budget`, and a broker for components built with SDK 0.131.0. Deploy the three
 together.
 
 - `ssh` waits for its command, prints the command's own output and exits with its status, instead of printing JSON. A command may take 240 seconds, the start included, and that is the default. Hanging up ends it.
