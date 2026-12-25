@@ -3,10 +3,9 @@
 
 use async_trait::async_trait;
 use dekopon_broker::{
-    AgentCredentials, AuthenticatedContext, Broker, BrokerLimits, CapabilityRoute,
-    ConstraintCatalog, ConstraintSet, IdentityDirectory, InvocationRequest, IssuedToken,
-    PolicyEngine, PolicyWorld, SecretCatalog, SecretMaterial, SecretResolutionError,
-    SecretResolver, SecretUseBinding, VmLoginError,
+    AgentCredentials, AuthenticatedContext, Broker, BrokerLimits, ConstraintCatalog, ConstraintSet,
+    IdentityDirectory, InvocationRequest, IssuedToken, PolicyEngine, PolicyWorld, SecretCatalog,
+    SecretMaterial, SecretResolutionError, SecretResolver, SecretUseBinding, VmLoginError,
 };
 use dekopon_broker_host::{
     BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry, CommandRunOutcome,
@@ -48,10 +47,12 @@ fn logins() -> impl Iterator<Item = SecretDrn> {
         .into_iter()
 }
 
-/// The token the test broker signs for a login.
-pub fn login_token(login: &str) -> String {
-    format!("signed-for-{login}")
+/// The token the test broker signs for a login, and for the one site it is good at.
+pub fn login_token(login: &str, site: Option<&str>) -> String {
+    format!("signed-for-{login}-at-{}", site.unwrap_or("its-own-site"))
 }
+/// A profile the runner lists and the broker's policy lets nobody start.
+pub const FENCED: &str = "fenced";
 const EXAMPLE: &str = include_str!("../../examples/broker.yaml");
 const POLICIES: &str = include_str!("../../examples/policies.cedar");
 
@@ -63,11 +64,25 @@ impl SecretResolver for Resolver {
     async fn resolve(&self, _: &SecretDrn) -> Result<SecretMaterial, SecretResolutionError> {
         Ok(SecretMaterial::new(TOKEN.as_bytes().to_vec()))
     }
-    async fn vm_login(&self, secret: &SecretDrn) -> Result<IssuedToken, VmLoginError> {
+    /// Every login here is good for the sites of one family.
+    fn check_vm_site(&self, secret: &SecretDrn, site: Option<&str>) -> Result<(), VmLoginError> {
+        match site {
+            Some(site) if !site.ends_with(".site.example") => Err(VmLoginError::OutsideFamily {
+                secret: secret.clone(),
+                domain: "site.example".into(),
+            }),
+            Some(_) | None => Ok(()),
+        }
+    }
+    async fn vm_login(
+        &self,
+        secret: &SecretDrn,
+        site: Option<&str>,
+    ) -> Result<IssuedToken, VmLoginError> {
         let lifetime = if secret.as_str() == BRIEF { 1 } else { 300 };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         Ok(IssuedToken {
-            token: SecretBytes::new(login_token(secret.as_str()).into_bytes()),
+            token: SecretBytes::new(login_token(secret.as_str(), site).into_bytes()),
             jti: format!("id-of-{secret}"),
             exp: now.as_secs() + lifetime,
         })
@@ -363,7 +378,6 @@ impl Lab {
                 capability.id,
                 ConstraintSet {
                     egress_profile: None,
-                    route: CapabilityRoute::Generic,
                     provider: "vm".parse().unwrap(),
                     effect: capability.effect,
                     risk: capability.risk,
@@ -385,6 +399,7 @@ impl Lab {
         let policies = format!(
             r#"{POLICIES}
             @id("login") permit(principal == Dekopon::Principal::"example-caller", action == Dekopon::Action::"secret.use", resource) when {{ context.capability == "vm.exec" && context.sink == "vmPrecondition" && [Dekopon::Secret::"{BUYER}", Dekopon::Secret::"{SELLER}", Dekopon::Secret::"{BRIEF}"].contains(resource) }};
+            @id("fenced") forbid(principal, action, resource) when {{ context has request }} when {{ context.request.url.path like "/runner/v1/sessions/{FENCED}.*" }};
             "#
         );
         let broker = Broker::new(

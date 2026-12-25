@@ -7,12 +7,15 @@ description: Use when a task needs a small VM through ssh or scp, to run command
 
 `ssh` and `scp` here are command words, not SSH transport. `ssh` runs one command in a VM of
 yours, prints what the command printed and exits with its status. A VM starts by itself with
-its first command. The examples use the broker's default login. If your instructions name
-another, add `--secret DRN` to any form.
+its first command.
 
-A VM is named `PROFILE` or `PROFILE/LABEL`. Your instructions name the profiles you may start.
-You choose the label: one each for work that must not share files or a browser. `PROFILE` alone is
-the VM `PROFILE/default`. The name is the same in every form.
+`ssh --list` shows the VMs there are, the sites each one opens and the login it needs. Not every
+VM is open to every person or chat. `ssh --help` lists your logins. If a rule refuses a start, that
+is final: this person or this chat isn't allowed that VM. Say so, and don't try another name.
+
+A VM is named `PROFILE` or `PROFILE/LABEL`. You choose the label: one each for work that must not
+share files or a browser. `PROFILE` alone is the VM `PROFILE/default`. The name is the same in every
+form.
 
 ```text
 ssh PROFILE/buyer -- uname -a
@@ -20,16 +23,19 @@ ssh PROFILE/buyer -- uname -a
 
 ## Start with a login
 
-Do this before anything else when the task needs a test login. The login is there only if the VM is
-started with it, and any command can be the one that starts it. So put both flags on the first:
+Do this before anything else when `ssh --list` says that the VM needs a login. The login is there only
+if the VM is started with it, and any command can be the one that starts it. So put the flag on the
+first:
 
 ```text
-ssh --secret DRN --precondition SLOT=DRN PROFILE/buyer -- browse open ADDRESS
+ssh --precondition SLOT=DRN@SITE PROFILE/buyer -- browse open ADDRESS
 ```
 
-Your instructions name all three values. `--secret` takes the runner's secret, and `--precondition`
-needs it even when it is the default. `SLOT` is the slot the profile declares, and the `DRN` after it
-is the login's secret. Repeat `--precondition` for another slot. `scp` can't start a VM with a login.
+`ssh --list` prints the flag with the `SLOT` filled in. `DRN` is a login from `ssh --help`, which also
+says what sites it is for. `SITE` is the one site you will open: its https address up to the end of the
+host, with no slash after it. The login is good only there. Leave out `@SITE` when the help gives the
+login a single site and not a family with a `*`. Repeat `--precondition` for another slot. `scp` can't
+start a VM with a login.
 
 The VM starts with the login in the file `/run/preconditions/SLOT`, or the message gives every reason
 it couldn't. Fix what the reasons name; where one says to try again, run the same command again. The
@@ -118,8 +124,8 @@ ssh --stop PROFILE/buyer
 ssh --close PROFILE/buyer
 ```
 
-`--list` shows each VM's memory, idle time and end, and what is left of the budget. `--stop` ends
-a VM and keeps its files, so its next command goes on from there; if this machine keeps no files, it
+`--list` shows each of your VMs with its memory, idle time and end, what is left of the budget, and
+then the VMs there are. `--stop` ends a VM and keeps its files, so its next command goes on from there; if this machine keeps no files, it
 says so and the VM runs on. `--close` ends a VM and deletes its files. Do that when you are done.
 
 ## When it fails

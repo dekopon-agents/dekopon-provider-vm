@@ -18,7 +18,7 @@ pub(crate) const MAX_BYTES: usize = 24_576;
 pub(crate) const MAX_SECONDS: u32 = 240;
 pub(crate) const MAX_PATH: usize = 4_096;
 
-const SSH_USAGE: &str = "usage: ssh [--timeout SECONDS] [--secret DRN [--precondition SLOT=DRN]...] VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n";
+const SSH_USAGE: &str = "usage: ssh [--timeout SECONDS] [--secret DRN] [--precondition SLOT=DRN[@SITE]]... VM -- COMMAND...\n       ssh --list | --stop VM | --close VM [--secret DRN]\nVM is PROFILE or PROFILE/LABEL. Try 'ssh --help'.\n";
 const SCP_USAGE: &str = "usage: scp [--secret DRN] FILE VM:PATH\n       scp [--secret DRN] VM:PATH [FILE]\nVM is PROFILE or PROFILE/LABEL. Try 'scp --help'.\n";
 
 // An agent's prompt carries each page, cut at 2,048 bytes.
@@ -26,37 +26,39 @@ pub(crate) const SSH_HELP: &str = "\
 ssh: run commands in your own small VMs (a command word, not SSH transport).
 
   ssh qa/buyer -- browse snapshot   run a command; starts the VM if needed
-  ssh --list                        your VMs, and what's left of the budget
+  ssh --list                        your VMs, the budget and the VMs there are
   ssh --stop qa/buyer               end the VM, keep its files
   ssh --close qa/buyer              end the VM, delete its files
 
-A VM is PROFILE or PROFILE/LABEL. Your instructions name the profiles. Each label
-is a VM of its own, with its own files and browser; PROFILE alone is PROFILE/default.
+A VM is PROFILE or PROFILE/LABEL. `ssh --list` shows each PROFILE, the sites it opens
+and the login it needs. If a rule refuses a start, it's final: this person or chat
+isn't allowed that VM. Say so; try no other name. Each label is a VM with its own
+files and browser; PROFILE alone is PROFILE/default.
 
-ssh waits, prints the command's own output and exits with its status. A command
-may take 240 seconds, a start included; --timeout SECONDS shortens that. For longer
+ssh waits, prints the command's output and exits with its status. A command
+may take 240 seconds, a start included; --timeout SECONDS shortens it. For longer
 work: ssh VM -- sh -c 'setsid -f make > make.log 2>&1', then read make.log.
 You get 64 KiB of stdout and the last 1 KiB of stderr: write more to a file and scp
 it. Words after -- are one argv, not a shell line: use sh -c for pipes and 2>&1.
-Piped stdin goes to the command, up to 24 KiB with the argv; scp takes bigger files.
+Piped stdin goes to the command, up to 24 KiB with the argv; use scp for more.
 
 Exit status, besides the command's own:
-  75   no room for another VM; stop or close one, then run it again
+  75   no room for another VM; stop or close one, then retry
   124  the time limit ended the command
   137  it was killed, for example out of memory
   255  ssh itself failed, and says how
   2    a mistake in the command line
 
-The `vm` skill lists the browser's commands, so start no VM just to look them up.
+The `vm` skill lists the browser's commands, so start no VM to look them up.
 `ffmpeg` and `node` are in the VM too. `scp --help` copies files.
---secret DRN picks a login for the runner; leave it out to use the broker's default.
+--secret DRN names the runner's login, if the default won't do.
 
---precondition SLOT=DRN starts the VM with a login at /run/preconditions/SLOT, or
-says why not. It needs --secret too, even for the default. Your instructions name
-the slot and both secrets:
-  ssh --secret drn:secret:vm/runner --precondition persona=drn:secret:site/buyer qa -- pwd
-Put it on the first command: only a start takes a login, which lasts five minutes at
-most. Repeat it for another slot. For another persona, close the VM first.
+--precondition SLOT=DRN@SITE starts the VM with a login for that site, in
+/run/preconditions/SLOT, or says why not. `ssh --help` lists your logins; leave
+out @SITE if yours is for one site:
+  ssh --precondition persona=drn:secret:site/buyer@https://pr-12.site.example qa -- pwd
+Only a start takes a login, good for up to five minutes. Repeat it for another
+slot. For another persona, close the VM first.
 ";
 pub(crate) const SCP_HELP: &str = "\
 scp: copy one file into or out of a VM.
@@ -74,12 +76,12 @@ Attaching doesn't send: `asset send N` does. A file may be 8 MiB. Copying in sta
 the VM if needed. Exit status is 75 when there's no room, 255 when the copy failed.
 --secret DRN picks a login for the runner; leave it out to use the broker's default.
 ";
-pub(crate) const PRECONDITION_SLOT: &str = "ssh: --precondition takes SLOT=DRN, the slot and the login's secret from your instructions (e.g. --precondition persona=drn:secret:site/buyer); SLOT is 1-255 ASCII letters, digits, - or _\n";
+pub(crate) const PRECONDITION_SLOT: &str = "ssh: --precondition takes SLOT=DRN or SLOT=DRN@SITE (e.g. --precondition persona=drn:secret:site/buyer); `ssh --list` shows a VM's slots and `ssh --help` your logins; SLOT is 1-255 ASCII letters, digits, - or _\n";
+pub(crate) const PRECONDITION_SITE: &str = "ssh: --precondition takes one site after the @, as in SLOT=DRN@https://NAME.site.example: https:// and a host, with no *, user or path, not even a last /\n";
 pub(crate) const PRECONDITION_REPEATED: &str =
     "ssh: --precondition names one slot twice: give each slot once, with the one login you want\n";
-pub(crate) const PRECONDITION_SECRET: &str = "ssh: --precondition needs --secret DRN too: add the runner's secret from your instructions, even if it is the default\n";
-pub(crate) const PRECONDITION_FORM: &str = "ssh: --precondition only goes with a command: ssh --secret DRN --precondition SLOT=DRN VM -- COMMAND...; leave it off scp, --list, --stop and --close\n";
-const SECRET: &str = "ssh: --secret requires one bare secret DRN\n";
+pub(crate) const PRECONDITION_FORM: &str = "ssh: --precondition only goes with a command: ssh --precondition SLOT=DRN@SITE VM -- COMMAND...; leave it off scp, --list, --stop and --close\n";
+const SECRET: &str = "ssh: --secret requires one bare secret DRN; `ssh --help` lists your logins\n";
 
 type Refusal = Cow<'static, str>;
 
@@ -115,7 +117,8 @@ fn bearer(secret: SecretDrn) -> SecretUseProposal {
     SecretUseProposal::HttpBearer { secret }
 }
 
-/// The bearer alone, or with the logins a VM starts with. A refusal holds every line to fix.
+/// The bearer alone, or the logins a VM starts with; the broker adds the runner's bearer where
+/// none is named. A refusal holds every line to fix.
 fn secret_use(
     verb: Verb,
     secret: Option<SecretDrn>,
@@ -127,6 +130,12 @@ fn secret_use(
     if !matches!(verb, Verb::Run) {
         return Err(PRECONDITION_FORM.into());
     }
+    // A DRN holds no `@`, so the first one ends it.
+    let sites_are_good = logins
+        .iter()
+        .flatten()
+        .filter_map(|login| login.split_once('@'))
+        .all(|(_, site)| is_site(site));
     let preconditions: Vec<_> = logins
         .iter()
         .filter_map(|login| precondition((*login)?))
@@ -134,24 +143,32 @@ fn secret_use(
     let slots: BTreeSet<_> = preconditions.iter().map(|login| &login.name).collect();
     let problems: String = [
         (preconditions.len() < logins.len(), PRECONDITION_SLOT),
+        (!sites_are_good, PRECONDITION_SITE),
         (slots.len() < preconditions.len(), PRECONDITION_REPEATED),
-        (secret.is_none(), PRECONDITION_SECRET),
     ]
     .into_iter()
     .filter_map(|(found, line)| found.then_some(line))
     .collect();
-    match secret {
-        Some(secret) if problems.is_empty() => Ok(Some(SecretUseProposal::VmPreconditions {
+    if !problems.is_empty() {
+        return Err(problems.into());
+    }
+    Ok(Some(match secret {
+        Some(secret) => SecretUseProposal::VmPreconditions {
             secret,
             preconditions,
-        })),
-        _ => Err(problems.into()),
-    }
+        },
+        None => SecretUseProposal::VmPreconditionsWithDefault { preconditions },
+    }))
 }
 
-/// One `SLOT=DRN`; the refusal text is fixed, so a malformed value is only `None`.
+/// One `SLOT=DRN` or `SLOT=DRN@SITE`, its site not yet judged. The refusal text is fixed, so a
+/// malformed value is only `None`.
 fn precondition(value: &str) -> Option<VmPrecondition> {
-    let (name, secret) = value.split_once('=')?;
+    let (login, site) = match value.split_once('@') {
+        Some((login, site)) => (login, Some(site.to_owned())),
+        None => (value, None),
+    };
+    let (name, secret) = login.split_once('=')?;
     let slot = (1..=255).contains(&name.len())
         && name
             .bytes()
@@ -159,7 +176,22 @@ fn precondition(value: &str) -> Option<VmPrecondition> {
     Some(VmPrecondition {
         name: slot.then(|| name.to_owned())?,
         secret: secret.parse().ok()?,
+        site,
     })
+}
+
+/// `https://` and a host, with or without a port. Whether the login is for it is the broker's say.
+fn is_site(site: &str) -> bool {
+    let Some(authority) = site.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
+    !host.is_empty()
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+        && !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// What an `ssh` line does; `Run` until a flag says otherwise.

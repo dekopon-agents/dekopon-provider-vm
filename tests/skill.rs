@@ -17,8 +17,7 @@ const SKILLS: [(&str, &str, usize); 2] = [
 ];
 /// `browse --help` as vm-runner's `images/guest/browse` has it; CI compares the two.
 const BROWSE_HELP: &str = include_str!("fixtures/browse-help.txt");
-const DRN: &str = "drn:secret:vm/token";
-const SLOT_DRN: &str = "persona=drn:secret:site/buyer";
+const LOGIN: &str = "persona=drn:secret:site/buyer@https://pr-12.site.example";
 
 /// Every skill in the repository, by the path the component embeds it under.
 fn skills() -> Vec<(String, String)> {
@@ -100,6 +99,25 @@ fn the_skills_name_no_drn_url_or_installation_value() {
     }
 }
 
+/// An agent finds its VMs and logins by running a command, and no text promises it one.
+#[test]
+fn the_skills_send_an_agent_to_the_list_and_the_help_and_not_to_its_instructions() {
+    for (name, text, _) in SKILLS {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("`ssh --list` show"), "{name}");
+        for gone in ["your instructions", "you may", "--secret"] {
+            assert!(!text.to_lowercase().contains(gone), "{name}: {gone:?}");
+        }
+    }
+    let vm = SKILLS[0].1.split_whitespace().collect::<Vec<_>>().join(" ");
+    for told in [
+        "`ssh --list` shows the VMs there are, the sites each one opens and the login it needs. Not every VM is open to every person or chat. `ssh --help` lists your logins.",
+        "If a rule refuses a start, that is final:",
+    ] {
+        assert!(vm.contains(told), "{told}");
+    }
+}
+
 #[test]
 fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
     for (name, text, least) in SKILLS {
@@ -122,8 +140,7 @@ fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
                 .iter()
                 .map(|word| (*word).to_owned())
                 .chain(words[1..].iter().map(|word| match word.as_str() {
-                    "DRN" => DRN.to_owned(),
-                    "SLOT=DRN" => SLOT_DRN.to_owned(),
+                    "SLOT=DRN@SITE" => LOGIN.to_owned(),
                     word => word.replace("PROFILE", "jail"),
                 }))
                 .collect();

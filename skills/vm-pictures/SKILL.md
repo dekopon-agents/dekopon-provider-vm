@@ -7,7 +7,7 @@ description: Read before making a chart, a diagram, a cartoon or a filmed web pa
 
 Use this for anything code can draw: charts, words, shapes, a simple cartoon figure, a movement along a path. Axes stand still, text is sharp, and the loop has no jump. For a painted or photographic look use `image`, if you have it. To join, cut or shrink pictures from the chat use `raster`. To work on one in the VM, copy it in: `scp chat-asset:3 PROFILE:photo.png`.
 
-Below, PROFILE is the VM your instructions name. If they give a `--secret DRN`, put it straight after `ssh` or `scp`. NAME is a name you pick for the result, such as `sales-1`. `ffmpeg -n` refuses a name that is taken, so pick a new one for each try: after `already exists` that file is still the old one, even though the command goes on.
+Below, PROFILE is a VM that `ssh --list` shows; to draw, take one that needs no login. NAME is a name you pick for the result, such as `sales-1`. `ffmpeg -n` refuses a name that is taken, so pick a new one for each try: after `already exists` that file is still the old one, even though the command goes on.
 
 ## Draw the frames as SVG: ffmpeg reads them
 

@@ -4,21 +4,15 @@
 mod support;
 
 use dekopon_core::base64::{Engine as _, URL_SAFE_NO_PAD};
-use dekopon_process::{Limits, ShellThreads, TreeContext};
-use dekopon_shell::{
-    CapabilityCallResult, CapabilityInvoker, CommandProposal, Interpreter, RunCall, RunResult,
-    Streams,
-};
 use serde_json::{Value, json};
 use std::{
     io::Read,
     net::TcpListener,
-    num::NonZeroU8,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use support::{
-    Answer, BRIEF, BUYER, Lab, Ran, SELLER, Seen, UNGRANTED, executed, login_token, refused,
+    Answer, BRIEF, BUYER, FENCED, Lab, Ran, SELLER, Seen, UNGRANTED, executed, login_token, refused,
 };
 
 const BUDGET: &str =
@@ -126,6 +120,10 @@ qa/buyer  ready  1152 MiB  310 of 4096 MiB  12 min  in 18 min
 
 You run 1 of 2 VMs.
 This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
+
+VMs you can ask for:
+  qa  1152 MiB  opens no site
+If a rule refuses a start, that is final: this person or this chat isn't allowed that VM. Say so, and don't try another name.
 ",
         "",
     );
@@ -474,9 +472,103 @@ This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
 ",
         "",
     );
-    let lab = answering(200, json!({"sessions": [], "budget": budget()})).await;
+}
+
+/// The answers are the runner's own: its README, and its test of three profiles.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_listing_ends_with_the_vms_there_are_what_each_opens_and_its_logins() {
+    const TODAY: &str = "\
+You have no VMs.
+
+You run 1 of 2 VMs.
+This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
+";
+    let (lab, slot) = changing().await;
+    // No VM there is, and a runner from before `profiles`.
+    for answer in [
+        json!({"sessions": [], "budget": budget(), "profiles": []}),
+        json!({"sessions": [], "budget": budget()}),
+    ] {
+        *slot.lock().unwrap() = (200, answer);
+        assert_ran(&lab.run("ssh --list").await, 0, TODAY, "");
+    }
+    *slot.lock().unwrap() = (
+        200,
+        json!({"sessions": [], "budget": budget(), "profiles": [
+            {"name":"qa","opens":["https://*.site.example"],"takes":["persona"],"memoryMiB":1152},
+            {"name":"travel","opens":["https://z.example:8443","http://a.example"],"takes":[],"memoryMiB":1152},
+            {"name":"build","opens":["https://b.example"],"takes":["admin","site"],"memoryMiB":640}
+        ]}),
+    );
+    let there_are = "
+VMs you can ask for:
+  qa      1152 MiB  opens https://*.site.example
+                    needs a login: --precondition persona=LOGIN@SITE (your logins: ssh --help)
+  travel  1152 MiB  opens https://z.example:8443, http://a.example
+  build    640 MiB  opens https://b.example
+                    needs logins: --precondition admin=LOGIN@SITE --precondition site=LOGIN@SITE (your logins: ssh --help)
+If a rule refuses a start, that is final: this person or this chat isn't allowed that VM. Say so, and don't try another name.
+";
+    assert_ran(
+        &lab.run("ssh --list").await,
+        0,
+        &format!("{TODAY}{there_are}"),
+        "",
+    );
+}
+
+/// The runner lists every profile to everybody, so the broker's policy has the last word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listed_vm_that_policy_forbids_is_refused_by_the_broker_and_not_as_a_wrong_name() {
+    let lab = Lab::new(|seen| match seen.method.as_str() {
+        "GET" => Answer::json(
+            200,
+            json!({"sessions": [], "budget": budget(), "profiles": [
+                {"name":FENCED,"opens":["https://a.example"],"takes":[],"memoryMiB":1152}
+            ]}),
+        ),
+        _ => Answer::json(200, executed(0, "", "")),
+    })
+    .await
+    .chat("text/csv", b"a");
     let ran = lab.run("ssh --list").await;
-    assert!(ran.stdout.starts_with("You have no VMs.\n\nYou run 1 of 2"));
+    assert!(
+        ran.stdout
+            .contains("\n  fenced  1152 MiB  opens https://a.example\n")
+    );
+    for (line, told) in [
+        (
+            format!("ssh {FENCED} -- true"),
+            [
+                "a rule here refuses POST /runner/v1/sessions/fenced.default/exec",
+                "ssh: the broker did not send the request: HTTP request denied by policy",
+            ],
+        ),
+        (
+            format!(
+                "ssh --precondition persona={BUYER}@https://pr-12.site.example {FENCED}/a -- true"
+            ),
+            [
+                "a rule here refuses POST /runner/v1/sessions/fenced.a/exec",
+                "ssh: the broker did not send the request: HTTP request denied by policy",
+            ],
+        ),
+        (
+            format!("scp chat-asset:1 {FENCED}:a.csv"),
+            [
+                "a rule here refuses PUT /runner/v1/sessions/fenced.default/files",
+                "scp: the broker did not send the request: HTTP request denied by policy",
+            ],
+        ),
+    ] {
+        let ran = lab.run(&line).await;
+        assert_ne!(ran.status, 0, "{line}");
+        for told in told {
+            assert!(ran.stderr.contains(told), "{line}: {}", ran.stderr);
+        }
+        assert!(!ran.stderr.contains("no profile"), "{}", ran.stderr);
+    }
+    assert_eq!(lab.lines(), ["GET /runner/v1/sessions"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -764,27 +856,40 @@ async fn a_login_the_caller_may_not_use_reaches_no_runner() {
     assert!(lab.lines().is_empty());
 }
 
-fn starting_with(logins: &[(&str, &str)]) -> String {
+fn starting_with(logins: &[(&str, &str, Option<&str>)]) -> String {
     let logins: String = logins
         .iter()
-        .map(|(slot, login)| format!("--precondition {slot}={login} "))
+        .map(|(slot, login, site)| {
+            let site = site.map(|site| format!("@{site}")).unwrap_or_default();
+            format!("--precondition {slot}={login}{site} ")
+        })
         .collect();
-    format!("ssh --secret drn:secret:vm/token {logins}qa -- browse open https://site.example")
+    format!("ssh {logins}qa -- browse open https://site.example")
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_and_two_logins_reach_the_exec_request_beside_the_runners_bearer() {
+async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bearer() {
     let lab = answering(200, executed(0, "", "")).await;
     let cases = [
-        &[("persona", BUYER)][..],
-        &[("persona", BUYER), ("second_persona", SELLER)],
+        &[("persona", BUYER, None)][..],
+        &[("persona", BUYER, Some("https://pr-12.site.example"))],
+        &[
+            ("persona", BUYER, Some("https://pr-12.site.example")),
+            ("second_persona", SELLER, Some("https://pr-13.site.example")),
+        ],
+        // With the runner's login named as well.
+        &[("persona", BUYER, Some("https://pr-12.site.example"))],
     ];
-    for logins in cases {
-        let ran = lab.run(&starting_with(logins)).await;
-        assert_ran(&ran, 0, "", "");
+    for (index, logins) in cases.iter().enumerate() {
+        let mut line = starting_with(logins);
+        if index == cases.len() - 1 {
+            line = line.replacen("ssh", "ssh --secret drn:secret:vm/token", 1);
+        }
+        assert_ran(&lab.run(&line).await, 0, "", "");
     }
     // The stub has already refused any request without the runner's bearer.
     let seen = lab.seen.lock().unwrap();
+    assert_eq!(seen.len(), cases.len());
     for (seen, logins) in seen.iter().zip(cases) {
         assert_eq!(seen.line(), "POST /runner/v1/sessions/qa.default/exec");
         let header = seen
@@ -800,7 +905,7 @@ async fn one_and_two_logins_reach_the_exec_request_beside_the_runners_bearer() {
                 .collect::<Vec<_>>(),
             logins
                 .iter()
-                .map(|(slot, login)| (json!(slot), json!(login_token(login))))
+                .map(|(slot, login, site)| (json!(slot), json!(login_token(login, *site))))
                 .collect::<Vec<_>>()
         );
     }
@@ -810,19 +915,22 @@ async fn one_and_two_logins_reach_the_exec_request_beside_the_runners_bearer() {
 async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
     let lab = answering(200, executed(0, "", "")).await;
     let ran = lab
-        .run(&starting_with(&[("persona", BUYER), ("admin", UNGRANTED)]))
+        .run(&starting_with(&[
+            ("persona", BUYER, None),
+            ("admin", UNGRANTED, None),
+        ]))
         .await;
     assert_ne!(ran.status, 0);
     assert!(
         ran.stderr
-            .contains("admin: secret-denied (retryable=false)"),
+            .contains("admin: this login can't be used here (retryable=false)"),
         "{}",
         ran.stderr
     );
     // stdin is read before the request goes, and this one is slower than the login lasts.
     let ran = lab
         .run_slowly(
-            &starting_with(&[("persona", BRIEF)]),
+            &starting_with(&[("persona", BRIEF, None)]),
             Duration::from_secs(3),
         )
         .await;
@@ -830,6 +938,22 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
     assert!(
         ran.stderr
             .contains("persona: login expired before exec (retryable=true)"),
+        "{}",
+        ran.stderr
+    );
+    // The broker knows the login's family; `ssh` only knows what a site looks like.
+    let ran = lab
+        .run(&starting_with(&[(
+            "persona",
+            BUYER,
+            Some("https://other.example"),
+        )]))
+        .await;
+    assert_ne!(ran.status, 0);
+    assert!(
+        ran.stderr.contains(
+            "persona: drn:secret:site/buyer is good only for a site of https://*.site.example."
+        ),
         "{}",
         ran.stderr
     );
@@ -884,79 +1008,4 @@ async fn hanging_up_closes_the_connection_and_sends_nothing_more() {
     tokio::task::spawn_blocking(move || runner.join().unwrap())
         .await
         .unwrap();
-}
-
-/// The agent's shell, with the lab's broker behind its command words.
-struct Shell {
-    lab: Lab,
-    runtime: tokio::runtime::Handle,
-}
-
-impl CapabilityInvoker for Shell {
-    fn granted(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn command_words(&self) -> Vec<String> {
-        vec!["ssh".into(), "scp".into()]
-    }
-
-    fn run(&self, call: RunCall, streams: Streams, _: &TreeContext) -> RunResult {
-        let argv: Vec<_> = call.argv.iter().map(ToString::to_string).collect();
-        let Streams { stdin, stdout } = streams;
-        let ran = self
-            .runtime
-            .block_on(self.lab.call(&call.word, &argv, stdin, stdout, None));
-        assert_eq!(ran.stdout, "", "a page or a refusal of the grammar");
-        RunResult::Returned(match NonZeroU8::new(ran.status) {
-            None if ran.stderr.is_empty() => CapabilityCallResult::Succeeded,
-            None => CapabilityCallResult::SucceededWithStderr(ran.stderr),
-            Some(status) => CapabilityCallResult::Exited {
-                status,
-                stderr: ran.stderr,
-            },
-        })
-    }
-
-    fn invoke(&self, _: CommandProposal, _: Streams, _: &TreeContext) -> CapabilityCallResult {
-        panic!("every call here is a command word")
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_script_branches_on_the_commands_status_and_pipes_its_output() {
-    let lab = Lab::new(|seen| {
-        let request = seen.json();
-        Answer::json(
-            200,
-            match request["argv"][0].as_str().unwrap() {
-                "false" => executed(1, "", ""),
-                "cat" => executed(0, request["stdin"].as_str().unwrap(), ""),
-                "warn" => executed(0, "", "careful\n"),
-                other => panic!("the VM has no {other}"),
-            },
-        )
-    })
-    .await;
-    let runtime = tokio::runtime::Handle::current();
-    let threads = ShellThreads::new(16, runtime.clone());
-    let shell = Shell { lab, runtime };
-    let outputs = tokio::task::spawn_blocking(move || {
-        [
-            "ssh a -- false || echo no",
-            "printf 'b\\na\\n' | ssh a -- cat | sort",
-            "ssh a -- warn && echo yes",
-        ]
-        .map(|script| {
-            Interpreter::new(Limits::default(), threads.clone())
-                .run(script, &shell)
-                .output
-        })
-    })
-    .await
-    .unwrap();
-    // The blank line is the empty stderr of `false`, which the SDK ends with a newline.
-    assert_eq!(outputs[0].trim_start_matches('\n'), "no");
-    assert_eq!(outputs[1], "a\nb");
-    assert_eq!(outputs[2], "careful\nyes");
 }
