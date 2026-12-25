@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+## 0.10.0 — 2026-12-25
+
 - Ship a second Agent Skill, `vm-pictures`: code in the VM draws a chart or a movement frame by frame, and `ffmpeg` makes it a GIF or an MP4, as it does a filmed page.
 - `ssh --help` says that `ffmpeg` and `node` are in the VM too.
+
+- `ssh --precondition SLOT=DRN` starts the VM with a test login in place, or prints every reason it could not.
+- When the host refuses a VM command, `ssh` prints the reason after `http-denied`.
 
 ## 0.9.0 — 2026-12-22
 
