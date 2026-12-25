@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-25
+
 ## 0.12.0 — 2026-12-25
 
 - `ssh --list` ends with the VMs there are: each profile's memory, the sites it opens and the login it needs. It needs a vm-runner that lists `profiles`; with an older one the list ends at the budget.
