@@ -5,16 +5,16 @@ push an OCI artifact by hand, or create a release manually. The current
 [shared release workflow](https://github.com/dekopon-agents/provider-workflows/blob/main/.github/workflows/release.yml)
 is authoritative; check it before each release.
 
-1. Prepare the package version and its lockfile entry in a reviewed PR. Run the README's
-   acceptance commands and confirm `ci / validate` is green on the final head.
-   The independent two-copy reproducibility comparison is currently disabled in CI and release.
+1. Run the README's acceptance commands and confirm `ci / validate` is green on the `main`
+   commit to release. The independent two-copy reproducibility comparison is currently disabled
+   in CI and release.
 2. Before tagging, verify the version is unused as a Git tag, a draft or published GitHub
    release, and `ghcr.io/dekopon-agents/provider-vm:<version>`. The OCI tag omits the `v` prefix.
    The workflow does not check for an existing OCI tag before pushing it.
-3. After merge and explicit release authorization, dispatch the `Cut release` workflow with
-   `tags: vX.Y.Z` and the approved `main` commit as `sha`, first as a dry run; it creates the
-   annotated tag, and the tag workflow checks annotation, event SHA, package version, and
-   main ancestry. Release preparation alone does not authorize merging or tagging.
+3. With release authorization, dispatch the `Release from main` workflow with that commit as
+   `sha` and `version: X.Y.Z`, first with `publish_commit` empty for a preview, then with the
+   commit the preview showed. It sets the version on a commit beside `main` and tags it; the tag
+   workflow checks annotation, event SHA, package version, and main ancestry.
 4. The workflow runs formatting, dependency policy, host/wasm clippy, component build/checksum,
    real-component tests, and SBOM generation, then attests the component and SBOM. It creates
    or reuses a draft, verifies its exact assets and bytes, publishes and verifies one OCI
