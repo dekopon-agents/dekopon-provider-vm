@@ -4,6 +4,7 @@
 
 - The help, the `vm` skill and the README say what `ssh --precondition` does with the vm-runner release after 0.10.0: it signs the VM's browser in to the site before the command runs, on a running VM too, and leaves no login in the VM. Deploy that runner and its guest image first.
 - When a sign-in fails, `ssh` prints a line for each slot with the site's status, whether to run the same command again, and the site's words.
+- When a VM needs a login that wasn't given, `ssh` names the `--precondition` to add for each missing slot, and says to ask the operator if `ssh --help` lists no login for it.
 
 ## 0.12.0 — 2026-12-25
 

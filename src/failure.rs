@@ -85,11 +85,17 @@ impl Unmet {
         if let Some(status) = self.status {
             told.push_str(&format!(" (status {status})"));
         }
-        told.push_str(if self.retryable {
-            "; run the same command again, it brings a new login"
+        if self.retryable {
+            told.push_str("; run the same command again, it brings a new login");
+        } else if self.code == "missing" {
+            // Only the broker knows which logins the chat has, so this holds with one and with none.
+            told.push_str(&format!(
+                "; add --precondition {}=LOGIN@SITE, with a login that ssh --help lists; if it lists none for this, ask the operator",
+                self.name
+            ));
         } else {
-            "; don't run the same command again"
-        });
+            told.push_str("; don't run the same command again");
+        }
         let mut words = String::new();
         for word in self.message.iter().flat_map(|text| text.split_whitespace()) {
             words.push_str(if words.is_empty() { ": " } else { " " });

@@ -327,7 +327,17 @@ async fn what_did_not_run_says_why_in_the_runners_words() {
   shop: unreachable; run the same command again, it brings a new login: the site could not be reached: deadline has elapsed; send the command again with a new login
   admin: no session (status 200); don't run the same command again: the site answered 200 OK and set no _site_session cookie: hello stranger
   mute: refused (status 403); don't run the same command again
-  site: missing; don't run the same command again",
+  site: missing; add --precondition site=LOGIN@SITE, with a login that ssh --help lists; if it lists none for this, ask the operator",
+        ),
+        (
+            200,
+            unmet(json!([
+                {"name":"site","kind":"jwt","stage":"verify","code":"missing","retryable":false},
+                {"name":"admin","kind":"jwt","stage":"verify","code":"missing","retryable":false}
+            ])),
+            "ssh: not run: precondition failed
+  site: missing; add --precondition site=LOGIN@SITE, with a login that ssh --help lists; if it lists none for this, ask the operator
+  admin: missing; add --precondition admin=LOGIN@SITE, with a login that ssh --help lists; if it lists none for this, ask the operator",
         ),
         (
             502,
@@ -861,6 +871,13 @@ async fn a_copy_in_that_was_refused_or_lost_says_so() {
                 "qa.default needs a login to start; run a command in it first.",
             ),
             "scp: not copied: qa needs a login to start; run a command in it first.",
+        ),
+        (
+            200,
+            unmet(
+                json!([{"name":"site","kind":"jwt","stage":"verify","code":"missing","retryable":false}]),
+            ),
+            "scp: not copied: precondition failed\n  site: missing; add --precondition site=LOGIN@SITE, with a login that ssh --help lists; if it lists none for this, ask the operator",
         ),
         (
             502,
