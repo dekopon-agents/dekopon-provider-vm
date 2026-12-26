@@ -114,8 +114,9 @@ a file comes out to the workspace; a file comes out attached for the chat. Where
 workspace, use the last form. A path without a leading slash is under `/home/jail`. Quote a word
 whose path has a space. One copy carries one file of at most 8 MiB.
 
-Attaching does not send. `asset send N` does, where `N` is the asset's number in this
-conversation. It needs its own permission; if it is refused, say so rather than trying again.
+Attaching a file does not send it. Use the reference returned with the attachment
+as an unquoted word, for example `asset send chat-asset:7`.
+Sending needs separate permission. If refused, say so and stop.
 
 ## Long work
 

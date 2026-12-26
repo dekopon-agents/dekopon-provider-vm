@@ -72,8 +72,12 @@ A VM is PROFILE or PROFILE/LABEL, as in ssh. PATH may hold spaces if you quote t
 word; without a leading slash it is under /home/jail. A copy replaces a file that is
 there, and the directory must exist. Write ./a:b for a workspace name with a colon.
 
-Attaching doesn't send: `asset send N` does. A file may be 8 MiB. Copying in starts
-the VM if needed. Exit status is 75 when there's no room, 255 when the copy failed.
+Attaching a file does not send it. Use the reference returned with the attachment
+as an unquoted word, for example `asset send chat-asset:7`.
+Sending needs separate permission. If refused, say so and stop.
+
+A file may be 8 MiB. Copying in starts the VM if needed. Exit status is 75 when
+there's no room, 255 when the copy failed.
 --secret DRN picks a login for the runner; leave it out to use the broker's default.
 ";
 pub(crate) const PRECONDITION_SLOT: &str = "ssh: --precondition takes SLOT=DRN or SLOT=DRN@SITE (e.g. --precondition persona=drn:secret:site/buyer); `ssh --list` shows a VM's slots and `ssh --help` your logins; SLOT is 1-255 ASCII letters, digits, - or _\n";

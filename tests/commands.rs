@@ -184,6 +184,27 @@ async fn each_word_prints_its_page_and_a_mistake_starts_nothing() {
     assert!(lab.lines().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn scp_help_and_the_vm_skill_show_how_to_send_an_attachment() {
+    let lab = answering(200, json!({})).await;
+    let help = lab.run("scp --help").await;
+    assert_ran(&lab.run("scp -h").await, 0, &help.stdout, "");
+    for (name, text) in [
+        ("scp --help", help.stdout.as_str()),
+        ("vm", include_str!("../skills/vm/SKILL.md")),
+    ] {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for told in [
+            "`asset send chat-asset:7`",
+            "Attaching a file does not send it.",
+            "the reference returned with the attachment as an unquoted word",
+            "Sending needs separate permission. If refused, say so and stop.",
+        ] {
+            assert!(text.contains(told), "{name}: {told}");
+        }
+    }
+}
+
 /// Hanging up ends a command, so nothing is left for Dekopon's Stop to end.
 #[test]
 fn the_component_leaves_no_work_behind_to_report() {
