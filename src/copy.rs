@@ -14,8 +14,15 @@ use sha2::{Digest, Sha256};
 pub(crate) const LIMIT: u64 = 8 * 1024 * 1024;
 const CHUNK: usize = 65_536;
 
-const TYPES: [(&str, &str); 13] = [
+const TYPES: [(&str, &str); 20] = [
     (".mp4", "video/mp4"),
+    (".mp3", "audio/mpeg"),
+    (".wav", "audio/wav"),
+    (".ogg", "audio/ogg"),
+    (".opus", "audio/ogg"),
+    (".m4a", "audio/mp4"),
+    (".aac", "audio/aac"),
+    (".flac", "audio/flac"),
     (".png", "image/png"),
     (".jpg", "image/jpeg"),
     (".jpeg", "image/jpeg"),
