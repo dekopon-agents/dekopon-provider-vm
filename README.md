@@ -26,8 +26,9 @@ runner ends the command. The provider sends one request for each command line an
 `scp` copies one file of at most 8 MiB, in or out. It checks the length and the SHA-256 of a file that
 comes out before the file appears in the workspace or the chat. A path without a leading slash is
 under the VM's `/home/jail`. Attaching does not send: that needs a separate send.
-An attached `.mp4`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.txt`, `.csv`, `.md`, `.json`, `.html`, `.pdf`,
-`.xlsx` or `.docx` file carries its own content type; any other is `application/octet-stream`.
+`scp` sets the attachment's content type from the file extension. It recognizes `.mp4`, `.mp3`,
+`.wav`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.flac`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.txt`, `.csv`, `.md`,
+`.json`, `.html`, `.pdf`, `.xlsx` and `.docx`. Other files use `application/octet-stream`.
 
 | Exit status | When |
 |---|---|
