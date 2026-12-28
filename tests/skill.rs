@@ -20,26 +20,26 @@ const BROWSE_HELP: &str = include_str!("fixtures/browse-help.txt");
 const LOGIN: &str = "persona=drn:secret:site/buyer@https://pr-12.site.example";
 
 /// Every skill in the repository, by the path the component embeds it under.
-fn skills() -> Vec<(String, String)> {
-    let mut skills: Vec<_> = std::fs::read_dir("skills")
-        .expect("skills/")
-        .map(|entry| {
-            let name = entry.expect("a skill").file_name().into_string().unwrap();
-            let path = format!("{name}/SKILL.md");
-            let text = std::fs::read_to_string(format!("skills/{path}")).expect("SKILL.md");
-            (path, text)
-        })
-        .collect();
+fn skills() -> std::io::Result<Vec<(String, String)>> {
+    let mut skills = Vec::new();
+    for entry in std::fs::read_dir("skills")? {
+        let entry = entry?;
+        let name = entry.file_name().into_string().map_err(|name| {
+            std::io::Error::other(format!("invalid skill directory name: {name:?}"))
+        })?;
+        let text = std::fs::read_to_string(entry.path().join("SKILL.md"))?;
+        skills.push((format!("{name}/SKILL.md"), text));
+    }
     skills.sort();
-    skills
+    Ok(skills)
 }
 
-fn front_matter(skill: &'static str) -> Vec<(&'static str, &'static str)> {
-    let rest = skill.strip_prefix("---\n").expect("front matter opens");
-    let (block, _) = rest.split_once("\n---\n").expect("front matter closes");
+fn front_matter(skill: &str) -> Result<Vec<(&str, &str)>, &'static str> {
+    let rest = skill.strip_prefix("---\n").ok_or("front matter opens")?;
+    let (block, _) = rest.split_once("\n---\n").ok_or("front matter closes")?;
     block
         .lines()
-        .map(|line| line.split_once(": ").expect("single-line key: value"))
+        .map(|line| line.split_once(": ").ok_or("single-line key: value"))
         .collect()
 }
 
@@ -56,7 +56,7 @@ fn the_built_component_carries_every_skill_byte_for_byte() {
         .map(|file| (file.path, String::from_utf8(file.bytes).expect("text")))
         .collect();
     embedded.sort();
-    assert_eq!(embedded, skills());
+    assert_eq!(embedded, skills().expect("read skill files"));
     // The rules below read SKILLS, so it names every one.
     let mut listed = SKILLS.map(|(name, text, _)| (format!("{name}/SKILL.md"), text.to_owned()));
     listed.sort();
@@ -66,7 +66,7 @@ fn the_built_component_carries_every_skill_byte_for_byte() {
 #[test]
 fn the_front_matter_holds_only_the_skills_name_and_a_description() {
     for (name, text, _) in SKILLS {
-        let keys = front_matter(text);
+        let keys = front_matter(text).expect(name);
         assert_eq!(
             keys.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
             ["name", "description"]

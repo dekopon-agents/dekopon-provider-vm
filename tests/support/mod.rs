@@ -24,13 +24,21 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::PermissionsExt, net::UnixStream},
+    },
     path::PathBuf,
     sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering},
-    thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, UNIX_EPOCH},
 };
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+pub type TestError = Box<dyn std::error::Error + Send + Sync>;
+pub type TestResult<T = ()> = Result<T, TestError>;
 
 const SECRET: &str = "drn:secret:vm/token";
 const TOKEN: &str = "broker-only-test-token";
@@ -40,12 +48,6 @@ pub const SELLER: &str = "drn:secret:site/seller";
 pub const BRIEF: &str = "drn:secret:site/brief";
 /// A login the agent lists and the secret map binds, but no policy permits.
 pub const UNGRANTED: &str = "drn:secret:site/admin";
-
-fn logins() -> impl Iterator<Item = SecretDrn> {
-    [BUYER, SELLER, BRIEF, UNGRANTED]
-        .map(|login| login.parse().unwrap())
-        .into_iter()
-}
 
 /// The token the test broker signs for a login, and for the one site it is good at.
 pub fn login_token(login: &str, site: Option<&str>) -> String {
@@ -80,7 +82,9 @@ impl SecretResolver for Resolver {
         site: Option<&str>,
     ) -> Result<IssuedToken, VmLoginError> {
         let lifetime = if secret.as_str() == BRIEF { 1 } else { 300 };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let now = UNIX_EPOCH
+            .elapsed()
+            .map_err(|_| VmLoginError::Permanent("system clock before the Unix epoch"))?;
         Ok(IssuedToken {
             token: SecretBytes::new(login_token(secret.as_str(), site).into_bytes()),
             jti: format!("id-of-{secret}"),
@@ -89,25 +93,27 @@ impl SecretResolver for Resolver {
     }
 }
 
-pub fn component() -> PathBuf {
+pub fn component() -> TestResult<PathBuf> {
     std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("build the component with provider-workflows/build.sh first")
-        .into()
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            "set DEKOPON_PROVIDER_COMPONENT after building with provider-workflows/build.sh".into()
+        })
 }
 
-fn context() -> AuthenticatedContext {
-    AuthenticatedContext::attested_chat(
-        "example-caller".parse().unwrap(),
+fn context() -> TestResult<AuthenticatedContext> {
+    Ok(AuthenticatedContext::attested_chat(
+        "example-caller".parse()?,
         Actor::Agent {
-            agent: "example-agent".parse().unwrap(),
+            agent: "example-agent".parse()?,
         },
-        "gateway".parse().unwrap(),
-        "drn:slack:user:example:user".parse().unwrap(),
+        "gateway".parse()?,
+        "drn:slack:user:example:user".parse()?,
         ChatScopeClaim {
             level: None,
             participant: None,
             github: None,
-            transport: "chat".parse().unwrap(),
+            transport: "chat".parse()?,
             kind: ChatTransportKind::Slack,
             conversation: Conversation {
                 kind: ConversationKind::Thread,
@@ -118,8 +124,7 @@ fn context() -> AuthenticatedContext {
             trigger: Trigger::Message,
             delivery: None,
         },
-    )
-    .unwrap()
+    )?)
 }
 
 /// One request the runner got.
@@ -136,8 +141,8 @@ impl Seen {
     pub fn line(&self) -> String {
         format!("{} {}", self.method, self.target)
     }
-    pub fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
+    pub fn json(&self) -> serde_json::Result<Value> {
+        serde_json::from_slice(&self.body)
     }
 }
 
@@ -197,9 +202,9 @@ impl Answer {
         self.body = body.to_vec();
         self
     }
-    fn write(&self, stream: &mut TcpStream) {
+    async fn write(&self, stream: &mut TcpStream) -> TestResult {
         if self.lost {
-            return;
+            return Ok(());
         }
         let mut head = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", self.status);
         for (name, value) in &self.headers {
@@ -210,9 +215,9 @@ impl Answer {
             head.push_str(&format!("Content-Length: {length}\r\n"));
         }
         head.push_str("\r\n");
-        // The broker hangs up on an answer it refuses, so a failed write is its business.
-        let _ = stream.write_all(head.as_bytes());
-        let _ = stream.write_all(&self.body);
+        stream.write_all(head.as_bytes()).await?;
+        stream.write_all(&self.body).await?;
+        Ok(())
     }
 }
 
@@ -225,38 +230,67 @@ pub fn refused(reason: &str, message: &str) -> Value {
     json!({"outcome":"not_executed","reason":reason,"message":message,"truncated":false})
 }
 
-fn read_request(stream: &mut TcpStream) -> Seen {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
+async fn read_request(stream: &mut TcpStream) -> TestResult<Seen> {
     let mut bytes = Vec::new();
-    let mut chunk = [0; 65_536];
+    let mut chunk = vec![0; 65_536];
     let end = loop {
         if let Some(at) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
             break at + 4;
         }
-        let read = stream.read(&mut chunk).unwrap();
+        let read = stream.read(&mut chunk).await?;
         assert_ne!(read, 0, "the head was cut off");
         bytes.extend_from_slice(&chunk[..read]);
     };
-    let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+    let head = String::from_utf8(bytes[..end].to_vec())?;
     let length = head
         .to_ascii_lowercase()
         .lines()
-        .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .map(str::parse::<usize>)
+        .transpose()?
         .unwrap_or(0);
     let mut body = bytes[end..].to_vec();
     while body.len() < length {
-        let read = stream.read(&mut chunk).unwrap();
+        let read = stream.read(&mut chunk).await?;
         assert_ne!(read, 0, "the body was cut off");
         body.extend_from_slice(&chunk[..read]);
     }
-    let mut line = head.lines().next().unwrap().split(' ');
-    Seen {
-        method: line.next().unwrap().into(),
-        target: line.next().unwrap().into(),
+    let mut line = head
+        .lines()
+        .next()
+        .ok_or("missing request line")?
+        .split_whitespace();
+    Ok(Seen {
+        method: line.next().ok_or("missing request method")?.into(),
+        target: line.next().ok_or("missing request target")?.into(),
         head,
         body,
+    })
+}
+
+type Responder = dyn Fn(&Seen) -> TestResult<Answer> + Send + Sync;
+
+struct Runner {
+    listener: TcpListener,
+    answer: Box<Responder>,
+}
+
+impl Runner {
+    async fn respond(&self, seen: &Mutex<Vec<Seen>>) -> TestResult {
+        let (mut stream, _) = self.listener.accept().await?;
+        let request =
+            tokio::time::timeout(Duration::from_secs(20), read_request(&mut stream)).await??;
+        seen.lock()
+            .map_err(|e| e.to_string())?
+            .push(request.clone());
+        let bearer = format!("authorization: bearer {TOKEN}\r\n");
+        let head = request.head.to_ascii_lowercase();
+        let reply = if head.matches("authorization:").count() != 1 || !head.contains(&bearer) {
+            Answer::json(401, json!({"error":"unauthorized","reason":"malformed"}))
+        } else {
+            (self.answer)(&request)?
+        };
+        reply.write(&mut stream).await
     }
 }
 
@@ -271,7 +305,8 @@ pub struct Ran {
 
 pub struct Lab {
     pub broker: Broker,
-    pub seen: Arc<Mutex<Vec<Seen>>>,
+    pub seen: Mutex<Vec<Seen>>,
+    runner: Option<Runner>,
     pub assets: AssetDirectory,
     calls: AtomicU64,
     chat: Vec<(String, Vec<u8>)>,
@@ -279,157 +314,169 @@ pub struct Lab {
 }
 
 impl Lab {
-    pub async fn new(answer: impl Fn(&Seen) -> Answer + Send + 'static) -> Self {
+    pub async fn new(
+        answer: impl Fn(&Seen) -> TestResult<Answer> + Send + Sync + 'static,
+    ) -> TestResult<Self> {
         Self::with_settings(json!({}), answer).await
     }
 
     pub async fn with_settings(
         settings: Value,
-        answer: impl Fn(&Seen) -> Answer + Send + 'static,
-    ) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let authority = listener.local_addr().unwrap().to_string();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let record = Arc::clone(&seen);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let request = read_request(&mut stream);
-                record.lock().unwrap().push(request.clone());
-                let bearer = format!("authorization: bearer {TOKEN}\r\n");
-                let head = request.head.to_ascii_lowercase();
-                if head.matches("authorization:").count() != 1 || !head.contains(&bearer) {
-                    Answer::json(401, json!({"error":"unauthorized","reason":"malformed"}))
-                } else {
-                    answer(&request)
-                }
-                .write(&mut stream);
-            }
+        answer: impl Fn(&Seen) -> TestResult<Answer> + Send + Sync + 'static,
+    ) -> TestResult<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let authority = listener.local_addr()?.to_string();
+        let mut lab = Self::against(&authority, settings).await?;
+        lab.runner = Some(Runner {
+            listener,
+            answer: Box::new(answer),
         });
-        Self::against(&authority, settings, seen).await
+        Ok(lab)
     }
 
     /// A broker with the example's grants, limits, bindings and policy for the runner at
     /// `authority`.
-    pub async fn against(authority: &str, settings: Value, seen: Arc<Mutex<Vec<Seen>>>) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().canonicalize().unwrap();
-        let example: Value = serde_yaml_ng::from_str(EXAMPLE).unwrap();
+    pub async fn against(authority: &str, settings: Value) -> TestResult<Self> {
+        // Storage refuses a group-writable parent, including one created under umask 002.
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?;
+        let path = root.path().canonicalize()?;
+        let example: Value = serde_yaml_ng::from_str(EXAMPLE)?;
         let mut provider_settings = json!({"baseUrl": format!("http://{authority}/runner/")});
         merge(&mut provider_settings, &settings);
         // As the example says for a deployment without a workspace.
         let workspace = settings["workspace"] != json!(false);
         let limits = &example["hostLimits"];
+        let storage = if workspace {
+            Some(StorageHost::open(
+                path.join("storage"),
+                storage_limits(&example)?,
+            )?)
+        } else {
+            None
+        };
+        let provider: dekopon_core::ProviderId = "vm".parse()?;
+        let logins = [BUYER, SELLER, BRIEF, UNGRANTED]
+            .into_iter()
+            .map(str::parse::<SecretDrn>)
+            .collect::<Result<Vec<_>, _>>()?;
         // Two that store the same component at once fail.
         static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let loading = LOADING.lock().await;
         let mut registry = BrokerProviderRegistry::load_with_options(
-            [component()],
+            [component()?],
             BrokerHostLimits {
-                max_timeout: Duration::from_millis(limits["maxTimeoutMs"].as_u64().unwrap()),
-                max_http_request_bytes: limits["maxHttpRequestBytes"].as_u64().unwrap(),
-                max_http_response_bytes: limits["maxHttpResponseBytes"].as_u64().unwrap(),
+                max_timeout: Duration::from_millis(
+                    limits["maxTimeoutMs"]
+                        .as_u64()
+                        .ok_or("missing or invalid maxTimeoutMs")?,
+                ),
+                max_http_request_bytes: limits["maxHttpRequestBytes"]
+                    .as_u64()
+                    .ok_or("missing or invalid maxHttpRequestBytes")?,
+                max_http_response_bytes: limits["maxHttpResponseBytes"]
+                    .as_u64()
+                    .ok_or("missing or invalid maxHttpResponseBytes")?,
                 ..BrokerHostLimits::default()
             },
-            workspace.then(|| {
-                StorageHost::open(path.join("storage"), storage_limits(&example)).unwrap()
-            }),
+            storage,
             &BrokerHostOptions {
                 // Compiling the component takes most of a test's time; it is stored by its hash.
                 cwasm_dir: Some(concat!(env!("CARGO_TARGET_TMPDIR"), "/cwasm").into()),
                 compiled_cache_mode: CompiledCacheMode::Publisher,
                 provider_settings: Arc::new(BTreeMap::from([(
-                    "vm".parse().unwrap(),
+                    provider.clone(),
                     provider_settings.to_string(),
                 )])),
                 ..BrokerHostOptions::default()
             },
         )
-        .await
-        .unwrap();
+        .await?;
         drop(loading);
         let assets = AssetDirectory::new(
             path.join("assets"),
-            example["assets"]["maxInFlightBytes"].as_u64().unwrap(),
+            example["assets"]["maxInFlightBytes"]
+                .as_u64()
+                .ok_or("missing or invalid maxInFlightBytes")?,
         );
-        std::fs::create_dir(path.join("assets")).unwrap();
+        std::fs::create_dir(path.join("assets"))?;
         registry.set_assets(assets.clone());
-        let capabilities = registry.manifests().next().unwrap().capabilities.clone();
+        let capabilities = registry
+            .manifests()
+            .next()
+            .ok_or("missing provider manifest")?
+            .capabilities
+            .clone();
         let world = PolicyWorld::new(
-            ["example-caller".parse().unwrap()],
+            ["example-caller".parse()?],
             capabilities
                 .iter()
-                .map(|capability| (capability.id.clone(), "vm".parse().unwrap())),
-        )
-        .unwrap()
-        .with_secrets(logins().chain([SECRET.parse().unwrap()]));
+                .map(|capability| (capability.id.clone(), provider.clone())),
+        )?
+        .with_secrets(logins.iter().cloned().chain([SECRET.parse()?]));
         let vm = &example["capabilities"]["vm"];
-        let catalog = ConstraintCatalog::new(capabilities.into_iter().map(|capability| {
+        let mut entries = Vec::new();
+        for capability in capabilities {
             let mut constraints = vm["constraints"].clone();
             let own = &vm["capabilities"][capability.id.as_str()];
             assert!(own.is_object(), "the example has no {}", capability.id);
             merge(&mut constraints, &own["constraints"]);
             if !workspace {
-                constraints.as_object_mut().unwrap().remove("storage");
+                constraints
+                    .as_object_mut()
+                    .ok_or("expected VM constraints object")?
+                    .remove("storage");
             }
             constraints["http"]["allowedHosts"] = json!([authority]);
             constraints["http"]["allowPlaintextLoopback"] = json!(true);
-            (
+            entries.push((
                 capability.id,
                 ConstraintSet {
                     egress_profile: None,
-                    provider: "vm".parse().unwrap(),
+                    provider: provider.clone(),
                     effect: capability.effect,
                     risk: capability.risk,
-                    constraints: serde_json::from_value(constraints).unwrap(),
+                    constraints: serde_json::from_value(constraints)?,
                 },
-            )
-        }))
-        .unwrap();
-        let mut credentials: AgentCredentials =
-            serde_json::from_value(example["agents"]["example-agent"]["credentials"].clone())
-                .unwrap();
-        for listed in credentials.by_provider.values_mut() {
-            listed.pick.extend(logins());
+            ));
         }
-        let catalog = catalog.with_agent_credentials(BTreeMap::from([(
-            "example-agent".parse().unwrap(),
-            credentials,
-        )]));
+        let catalog = ConstraintCatalog::new(entries)?;
+        let mut credentials: AgentCredentials =
+            serde_json::from_value(example["agents"]["example-agent"]["credentials"].clone())?;
+        for listed in credentials.by_provider.values_mut() {
+            listed.pick.extend(logins.iter().cloned());
+        }
+        let catalog = catalog
+            .with_agent_credentials(BTreeMap::from([("example-agent".parse()?, credentials)]));
         let policies = format!(
             r#"{POLICIES}
             @id("login") permit(principal == Dekopon::Principal::"example-caller", action == Dekopon::Action::"secret.use", resource) when {{ context.capability == "vm.exec" && context.sink == "vmPrecondition" && [Dekopon::Secret::"{BUYER}", Dekopon::Secret::"{SELLER}", Dekopon::Secret::"{BRIEF}"].contains(resource) }};
             @id("fenced") forbid(principal, action, resource) when {{ context has request }} when {{ context.request.url.path like "/runner/v1/sessions/{FENCED}.*" }};
             "#
         );
+        let mut bindings = bindings(authority)?;
+        for login in logins {
+            bindings.push(login_binding(authority, login)?);
+        }
         let broker = Broker::new(
             registry,
-            "broker".parse().unwrap(),
-            PolicyEngine::new(&policies, &world).unwrap(),
+            "broker".parse()?,
+            PolicyEngine::new(&policies, &world)?,
             catalog,
             IdentityDirectory::empty(),
             BrokerLimits::default(),
-        )
-        .unwrap()
-        .with_secret_catalog(
-            SecretCatalog::new(
-                bindings(authority)
-                    .into_iter()
-                    .chain(login_bindings(authority))
-                    .collect(),
-                Arc::new(Resolver),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        Self {
+        )?
+        .with_secret_catalog(SecretCatalog::new(bindings, Arc::new(Resolver))?)?;
+        Ok(Self {
             broker,
-            seen,
+            runner: None,
+            seen: Mutex::default(),
             assets,
             calls: AtomicU64::new(0),
             chat: Vec::new(),
             _root: root,
-        }
+        })
     }
 
     /// Puts a file in the conversation; the first is `chat-asset:1`.
@@ -438,22 +485,29 @@ impl Lab {
         self
     }
 
-    pub fn lines(&self) -> Vec<String> {
-        self.seen.lock().unwrap().iter().map(Seen::line).collect()
+    pub fn lines(&self) -> TestResult<Vec<String>> {
+        Ok(self
+            .seen
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(Seen::line)
+            .collect())
     }
 
-    pub async fn run(&self, line: &str) -> Ran {
+    pub async fn run(&self, line: &str) -> TestResult<Ran> {
         self.run_with(line, None, None).await
     }
 
     /// Runs a command line whose stdin stays open for `delay`.
-    pub async fn run_slowly(&self, line: &str, delay: Duration) -> Ran {
-        let (end, feeder) = UnixStream::pair().unwrap();
-        thread::spawn(move || {
-            thread::sleep(delay);
+    pub async fn run_slowly(&self, line: &str, delay: Duration) -> TestResult<Ran> {
+        let (end, feeder) = UnixStream::pair()?;
+        let (ran, ()) = tokio::try_join!(self.run_reading(line, Some(end.into()), None), async {
+            tokio::time::sleep(delay).await;
             drop(feeder);
-        });
-        self.run_reading(line, Some(end.into()), None).await
+            Ok(())
+        })?;
+        Ok(ran)
     }
 
     pub async fn run_with(
@@ -461,17 +515,16 @@ impl Lab {
         line: &str,
         stdin: Option<&[u8]>,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    ) -> Ran {
-        let stdin = stdin.map(|bytes| {
-            let (end, mut feeder) = UnixStream::pair().unwrap();
-            let bytes = bytes.to_vec();
-            thread::spawn(move || {
-                // A provider that has read enough hangs up.
-                let _ = feeder.write_all(&bytes);
-            });
-            OwnedFd::from(end)
-        });
-        self.run_reading(line, stdin, cancel).await
+    ) -> TestResult<Ran> {
+        let Some(bytes) = stdin else {
+            return self.run_reading(line, None, cancel).await;
+        };
+        let (end, mut feeder) = UnixStream::pair()?;
+        let bytes = bytes.to_vec();
+        let writer = tokio::task::spawn_blocking(move || feeder.write_all(&bytes));
+        let ran = self.run_reading(line, Some(end.into()), cancel).await;
+        writer.await??;
+        ran
     }
 
     /// Runs one command line with quotes, as a shell would split it.
@@ -480,19 +533,20 @@ impl Lab {
         line: &str,
         stdin: Option<OwnedFd>,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    ) -> Ran {
-        let words = shlex::split(line).unwrap();
-        let (stdout, mut reader) = UnixStream::pair().unwrap();
-        let read = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes).unwrap();
-            String::from_utf8(bytes).unwrap()
+    ) -> TestResult<Ran> {
+        let words = shlex::split(line).ok_or("unbalanced quotes in command")?;
+        let (word, argv) = words.split_first().ok_or("empty command")?;
+        let (stdout, mut reader) = UnixStream::pair()?;
+        let read = tokio::task::spawn_blocking(move || {
+            let mut text = String::new();
+            reader.read_to_string(&mut text)?;
+            std::io::Result::Ok(text)
         });
-        let mut ran = self
-            .call(&words[0], &words[1..], stdin, stdout.into(), cancel)
-            .await;
-        ran.stdout.push_str(&read.join().unwrap());
-        ran
+        let result = self.call(word, argv, stdin, stdout.into(), cancel).await;
+        let output = read.await?;
+        let mut ran = result?;
+        ran.stdout.push_str(&output?);
+        Ok(ran)
     }
 
     /// One command word as the gateway carries it: a proposal, then its invocation.
@@ -503,18 +557,20 @@ impl Lab {
         stdin: Option<OwnedFd>,
         stdout: OwnedFd,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
-    ) -> Ran {
-        let ended = |status, stdout: String, stderr| Ran {
-            status,
-            stdout,
-            stderr,
-            attached: Vec::new(),
+    ) -> TestResult<Ran> {
+        let context = context()?;
+        let ended = |status, stdout: String, stderr| {
+            Ok(Ran {
+                status,
+                stdout,
+                stderr,
+                attached: Vec::new(),
+            })
         };
         let (capability, input, secret_use) = match self
             .broker
-            .run_command(&context(), None, None, word, argv, stdin.is_some())
-            .await
-            .unwrap()
+            .run_command(&context, None, None, word, argv, stdin.is_some())
+            .await?
         {
             CommandRunOutcome::Proposed {
                 capability,
@@ -533,12 +589,12 @@ impl Lab {
         let mut rows = Vec::new();
         let mut descriptors = Vec::new();
         for (index, (content_type, bytes)) in self.chat.iter().enumerate() {
-            let mut spool = self.assets.allocate().await.unwrap();
+            let mut spool = self.assets.allocate().await?;
             for chunk in bytes.chunks(65_536) {
-                spool = spool.write(chunk.to_vec()).await.unwrap();
+                spool = spool.write(chunk.to_vec()).await?;
             }
-            let file = spool.finish().await.unwrap();
-            descriptors.push(file.file().try_clone().unwrap().into());
+            let file = spool.finish().await?;
+            descriptors.push(file.file().try_clone()?.into());
             rows.push(AssetRow {
                 id: index as u64 + 1,
                 content_type: content_type.clone(),
@@ -550,29 +606,38 @@ impl Lab {
             });
         }
         let id = self.calls.fetch_add(1, Ordering::Relaxed);
-        let result = self
-            .broker
-            .invoke(
-                &context(),
-                None,
-                None,
-                InvocationRequest {
-                    id: format!("call-{id}").parse().unwrap(),
-                    capability,
-                    input,
-                    secret_use,
-                    trace_parent: TraceParent::new([7; 16], [3; 8], 1).unwrap(),
-                },
-                AssetInputs {
-                    rows,
-                    descriptors,
-                    streams: Some(Streams { stdin, stdout }),
-                    cancel,
-                    ..AssetInputs::default()
-                },
-            )
-            .await
-            .unwrap();
+        let invocation = self.broker.invoke(
+            &context,
+            None,
+            None,
+            InvocationRequest {
+                id: format!("call-{id}").parse()?,
+                capability,
+                input,
+                secret_use,
+                trace_parent: TraceParent::new([7; 16], [3; 8], 1)?,
+            },
+            AssetInputs {
+                rows,
+                descriptors,
+                streams: Some(Streams { stdin, stdout }),
+                cancel,
+                ..AssetInputs::default()
+            },
+        );
+        // Poll the stub on the calling task. A fixture error must fail the test even
+        // when the command expects the runner to drop the connection.
+        let result = if let Some(runner) = &self.runner {
+            tokio::pin!(invocation);
+            loop {
+                tokio::select! {
+                    result = &mut invocation => break result?,
+                    reply = runner.respond(&self.seen) => reply?,
+                }
+            }
+        } else {
+            invocation.await?
+        };
         let detail = result.result.detail.map(|detail| detail.message);
         let status = match (result.result.outcome, result.result.exit_status) {
             (InvocationOutcome::Succeeded, _) => 0,
@@ -597,24 +662,27 @@ impl Lab {
             .zip(&result.assets.files)
             .map(|(asset, file)| {
                 use std::os::unix::fs::FileExt as _;
-                let mut bytes = vec![0; usize::try_from(asset.bytes).unwrap()];
-                file.file().read_exact_at(&mut bytes, 0).unwrap();
-                (asset.content_type.clone(), bytes)
+                let mut bytes = vec![0; usize::try_from(asset.bytes)?];
+                file.file().read_exact_at(&mut bytes, 0)?;
+                Ok((asset.content_type.clone(), bytes))
             })
-            .collect();
-        Ran {
+            .collect::<TestResult<_>>()?;
+        Ok(Ran {
             status,
             stdout: String::new(),
             stderr: detail.unwrap_or_default(),
             attached,
-        }
+        })
     }
 }
 
-fn storage_limits(example: &Value) -> StorageLimits {
+fn storage_limits(example: &Value) -> TestResult<StorageLimits> {
     let mut limits = example["storage"].clone();
-    limits.as_object_mut().unwrap().remove("rootPath");
-    serde_json::from_value(limits).unwrap()
+    limits
+        .as_object_mut()
+        .ok_or("expected storage limits object")?
+        .remove("rootPath");
+    Ok(serde_json::from_value(limits)?)
 }
 
 /// Lays `top` over `base`, field by field, as the broker lays a capability over its provider.
@@ -631,11 +699,15 @@ fn merge(base: &mut Value, top: &Value) {
 }
 
 /// What the README tells an operator to bind for a login.
-fn login_bindings(authority: &str) -> impl Iterator<Item = SecretUseBinding> {
-    logins().map(move |login| SecretUseBinding {
-        binding_id: format!("login-{}", login.as_str().rsplit('/').next().unwrap()),
+fn login_binding(authority: &str, login: SecretDrn) -> TestResult<SecretUseBinding> {
+    let (_, name) = login
+        .as_str()
+        .rsplit_once('/')
+        .ok_or("missing login name")?;
+    Ok(SecretUseBinding {
+        binding_id: format!("login-{name}"),
         secret: login,
-        capabilities: ["vm.exec".parse().unwrap()].into(),
+        capabilities: ["vm.exec".parse()?].into(),
         sink: SecretSinkKind::VmPrecondition,
         basic_username: None,
         header: None,
@@ -650,7 +722,7 @@ fn login_bindings(authority: &str) -> impl Iterator<Item = SecretUseBinding> {
 }
 
 /// The bindings in the example's commented secret-map fragment, for the runner at `authority`.
-fn bindings(authority: &str) -> Vec<SecretUseBinding> {
+fn bindings(authority: &str) -> TestResult<Vec<SecretUseBinding>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Binding {
@@ -664,36 +736,46 @@ fn bindings(authority: &str) -> Vec<SecretUseBinding> {
         allow_query: bool,
         max_injections: u32,
     }
-    let fragment: String = EXAMPLE
+    let mut fragment = String::new();
+    for line in EXAMPLE
         .lines()
         .skip_while(|line| !line.starts_with("# apiVersion: dekopon.dev/secret-map/"))
-        .map(|line| format!("{}\n", line.strip_prefix("# ").unwrap()))
-        .collect();
-    let map: Value = serde_yaml_ng::from_str(&fragment).unwrap();
-    let bindings: Vec<Binding> =
-        serde_json::from_value(map["secrets"][0]["bindings"].clone()).unwrap();
+    {
+        fragment.push_str(
+            line.strip_prefix("# ")
+                .ok_or("expected commented secret map")?,
+        );
+        fragment.push('\n');
+    }
+    let map: Value = serde_yaml_ng::from_str(&fragment)?;
+    let bindings: Vec<Binding> = serde_json::from_value(map["secrets"][0]["bindings"].clone())?;
     bindings
         .into_iter()
-        .map(|binding| SecretUseBinding {
-            binding_id: binding.id,
-            secret: SECRET.parse().unwrap(),
-            capabilities: binding.capabilities,
-            sink: binding.sink,
-            basic_username: None,
-            header: None,
-            allowed_hosts: vec![authority.into()],
-            allowed_methods: binding.allowed_methods,
-            allowed_paths: binding
-                .allowed_paths
-                .into_iter()
-                .map(|mut rule| {
-                    // The stub serves under a prefix, as a runner behind an ingress does.
-                    rule["path"] = json!(format!("/runner{}", rule["path"].as_str().unwrap()));
-                    serde_json::from_value(rule).unwrap()
-                })
-                .collect(),
-            allow_query: binding.allow_query,
-            max_injections: binding.max_injections,
+        .map(|binding| {
+            Ok(SecretUseBinding {
+                binding_id: binding.id,
+                secret: SECRET.parse()?,
+                capabilities: binding.capabilities,
+                sink: binding.sink,
+                basic_username: None,
+                header: None,
+                allowed_hosts: vec![authority.into()],
+                allowed_methods: binding.allowed_methods,
+                allowed_paths: binding
+                    .allowed_paths
+                    .into_iter()
+                    .map(|mut rule| {
+                        // The stub serves under a prefix, as a runner behind an ingress does.
+                        rule["path"] = json!(format!(
+                            "/runner{}",
+                            rule["path"].as_str().ok_or("expected binding path")?
+                        ));
+                        Ok(serde_json::from_value(rule)?)
+                    })
+                    .collect::<TestResult<_>>()?,
+                allow_query: binding.allow_query,
+                max_injections: binding.max_injections,
+            })
         })
         .collect()
 }

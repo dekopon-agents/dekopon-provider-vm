@@ -12,32 +12,33 @@ use std::{
     time::{Duration, Instant},
 };
 use support::{
-    Answer, BRIEF, BUYER, FENCED, Lab, Ran, SELLER, Seen, UNGRANTED, executed, login_token, refused,
+    Answer, BRIEF, BUYER, FENCED, Lab, Ran, SELLER, TestResult, UNGRANTED, executed, login_token,
+    refused,
 };
 
 const BUDGET: &str =
     r#"{"memoryMiB":2304,"memoryInUseMiB":1152,"sessionsInUse":1,"maxSessions":2}"#;
 
-fn budget() -> Value {
-    serde_json::from_str(BUDGET).unwrap()
+fn budget() -> serde_json::Result<Value> {
+    serde_json::from_str(BUDGET)
 }
 
 /// A lab whose runner gives every request the same answer.
-async fn answering(status: u16, body: Value) -> Lab {
-    Lab::new(move |_| Answer::json(status, body.clone())).await
+async fn answering(status: u16, body: Value) -> TestResult<Lab> {
+    Lab::new(move |_| Ok(Answer::json(status, body.clone()))).await
 }
 
 /// A lab whose runner gives the answer last put in the slot. Loading the component is the slow part
 /// of a test, so one that goes through many answers does it once.
-async fn changing() -> (Lab, Arc<Mutex<(u16, Value)>>) {
+async fn changing() -> TestResult<(Lab, Arc<Mutex<(u16, Value)>>)> {
     let slot = Arc::new(Mutex::new((500, Value::Null)));
     let answers = Arc::clone(&slot);
     let lab = Lab::new(move |_| {
-        let (status, body) = answers.lock().unwrap().clone();
-        Answer::json(status, body)
+        let (status, body) = answers.lock().map_err(|e| e.to_string())?.clone();
+        Ok(Answer::json(status, body))
     })
-    .await;
-    (lab, slot)
+    .await?;
+    Ok((lab, slot))
 }
 
 /// The runner's answer when a login is missing or did not sign the VM in.
@@ -45,8 +46,8 @@ fn unmet(preconditions: Value) -> Value {
     json!({"outcome":"not_executed","reason":"precondition_failed","preconditions":preconditions})
 }
 
-async fn serving(bytes: &'static [u8]) -> Lab {
-    Lab::new(move |_| Answer::file(bytes)).await
+async fn serving(bytes: &'static [u8]) -> TestResult<Lab> {
+    Lab::new(move |_| Ok(Answer::file(bytes))).await
 }
 
 /// `stderr` is without the newline that the SDK ends every failure's with.
@@ -59,47 +60,51 @@ fn assert_ran(ran: &Ran, status: u8, stdout: &str, stderr: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_forms_an_agent_uses_work_one_after_another() {
+async fn the_forms_an_agent_uses_work_one_after_another() -> TestResult {
     let picture = b"\x89PNG\r\n\x1a\nhome";
     let clip = [0_u8, 0, 0, 24, 102, 116, 121, 112, 0xff, 0xfe];
-    let lab = Lab::new(move |seen| match seen.line().as_str() {
-        "POST /runner/v1/sessions/qa.buyer/exec" => {
-            Answer::json(200, executed(0, "opened Example\n", ""))
-        }
-        "PUT /runner/v1/sessions/qa.buyer/files?path=cart.csv" => Answer::empty(),
-        "GET /runner/v1/sessions/qa.buyer/files?path=/artifacts/checkout.mp4" => {
-            Answer::file(&clip)
-        }
-        "GET /runner/v1/sessions/qa.buyer/files?path=/artifacts/home.png" => Answer::file(picture),
-        "GET /runner/v1/sessions" => Answer::json(
-            200,
-            json!({
-                "sessions": [{
-                    "sessionId": "s-1", "name": "buyer", "profile": "qa", "state": "ready",
-                    "memoryMiB": 1152, "diskMiB": 4096, "diskUsedMiB": 310, "ageSeconds": 900,
-                    "idleSeconds": 720, "endsInSeconds": 1080
-                }],
-                "budget": budget(),
-                "profiles": [{"name":"qa","opens":[],"takes":[],"memoryMiB":1152}]
-            }),
-        ),
-        "POST /runner/v1/sessions/qa.buyer/stop" | "DELETE /runner/v1/sessions/qa.buyer" => {
-            Answer::empty()
-        }
-        other => panic!("the runner has no {other}"),
+    let lab = Lab::new(move |seen| {
+        Ok(match seen.line().as_str() {
+            "POST /runner/v1/sessions/qa.buyer/exec" => {
+                Answer::json(200, executed(0, "opened Example\n", ""))
+            }
+            "PUT /runner/v1/sessions/qa.buyer/files?path=cart.csv" => Answer::empty(),
+            "GET /runner/v1/sessions/qa.buyer/files?path=/artifacts/checkout.mp4" => {
+                Answer::file(&clip)
+            }
+            "GET /runner/v1/sessions/qa.buyer/files?path=/artifacts/home.png" => {
+                Answer::file(picture)
+            }
+            "GET /runner/v1/sessions" => Answer::json(
+                200,
+                json!({
+                    "sessions": [{
+                        "sessionId": "s-1", "name": "buyer", "profile": "qa", "state": "ready",
+                        "memoryMiB": 1152, "diskMiB": 4096, "diskUsedMiB": 310, "ageSeconds": 900,
+                        "idleSeconds": 720, "endsInSeconds": 1080
+                    }],
+                    "budget": budget()?,
+                    "profiles": [{"name":"qa","opens":[],"takes":[],"memoryMiB":1152}]
+                }),
+            ),
+            "POST /runner/v1/sessions/qa.buyer/stop" | "DELETE /runner/v1/sessions/qa.buyer" => {
+                Answer::empty()
+            }
+            other => return Err(format!("the runner has no {other}").into()),
+        })
     })
-    .await
+    .await?
     .chat("image/png", b"another")
     .chat("image/png", b"another")
     .chat("text/csv", b"sku,count\nA1,2\n");
 
     let ran = lab
         .run("ssh qa/buyer -- browse open https://site.example")
-        .await;
+        .await?;
     assert_ran(&ran, 0, "opened Example\n", "");
-    let ran = lab.run("scp chat-asset:3 qa/buyer:cart.csv").await;
+    let ran = lab.run("scp chat-asset:3 qa/buyer:cart.csv").await?;
     assert_ran(&ran, 0, "copied chat-asset:3 to qa/buyer:cart.csv\n", "");
-    let ran = lab.run("scp qa/buyer:/artifacts/checkout.mp4 .").await;
+    let ran = lab.run("scp qa/buyer:/artifacts/checkout.mp4 .").await?;
     assert_ran(
         &ran,
         0,
@@ -107,7 +112,7 @@ async fn the_forms_an_agent_uses_work_one_after_another() {
         "",
     );
     assert!(ran.attached.is_empty());
-    let ran = lab.run("scp qa/buyer:/artifacts/home.png").await;
+    let ran = lab.run("scp qa/buyer:/artifacts/home.png").await?;
     assert_ran(
         &ran,
         0,
@@ -115,7 +120,7 @@ async fn the_forms_an_agent_uses_work_one_after_another() {
         "",
     );
     assert_eq!(ran.attached, [("image/png".into(), picture.to_vec())]);
-    let ran = lab.run("ssh --list").await;
+    let ran = lab.run("ssh --list").await?;
     assert_ran(
         &ran,
         0,
@@ -132,14 +137,14 @@ If a rule refuses a start, that is final: this person or this chat isn't allowed
 ",
         "",
     );
-    let ran = lab.run("ssh --stop qa/buyer").await;
+    let ran = lab.run("ssh --stop qa/buyer").await?;
     assert_ran(
         &ran,
         0,
         "qa/buyer is stopped and its files are kept. Its next command starts it again.\n",
         "",
     );
-    let ran = lab.run("ssh --close qa/buyer").await;
+    let ran = lab.run("ssh --close qa/buyer").await?;
     assert_ran(
         &ran,
         0,
@@ -151,7 +156,7 @@ If a rule refuses a start, that is final: this person or this chat isn't allowed
         let seen = lab.seen.lock().unwrap();
         assert_eq!(seen.len(), 7, "one request for each command line");
         assert_eq!(
-            seen[0].json(),
+            seen[0].json()?,
             json!({"argv": ["browse", "open", "https://site.example"], "deadlineMs": 240_000})
         );
         assert_eq!(seen[1].body, b"sku,count\nA1,2\n");
@@ -159,36 +164,38 @@ If a rule refuses a start, that is final: this person or this chat isn't allowed
     }
 
     // The clip is in the workspace: it goes back in from there, byte for byte.
-    let ran = lab.run("scp ./checkout.mp4 qa/buyer:cart.csv").await;
+    let ran = lab.run("scp ./checkout.mp4 qa/buyer:cart.csv").await?;
     assert_ran(&ran, 0, "copied ./checkout.mp4 to qa/buyer:cart.csv\n", "");
     assert_eq!(lab.seen.lock().unwrap()[7].body, clip);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_word_prints_its_page_and_a_mistake_starts_nothing() {
-    let lab = answering(200, json!({})).await;
+async fn each_word_prints_its_page_and_a_mistake_starts_nothing() -> TestResult {
+    let lab = answering(200, json!({})).await?;
     for (line, first) in [
         ("ssh --help", "ssh: run commands in your own small VMs"),
         ("scp --help", "scp: copy one file into or out of a VM."),
     ] {
-        let ran = lab.run(line).await;
+        let ran = lab.run(line).await?;
         assert_eq!((ran.status, ran.stderr.as_str()), (0, ""));
         assert!(ran.stdout.starts_with(first), "{}", ran.stdout);
     }
-    let ran = lab.run("ssh --job job-1").await;
+    let ran = lab.run("ssh --job job-1").await?;
     assert_eq!(ran.status, 2);
     assert!(
         ran.stderr
             .starts_with("ssh: there is no option --job\nusage: ")
     );
-    assert!(lab.lines().is_empty());
+    assert!(lab.lines()?.is_empty());
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn scp_help_and_the_vm_skill_show_how_to_send_an_attachment() {
-    let lab = answering(200, json!({})).await;
-    let help = lab.run("scp --help").await;
-    assert_ran(&lab.run("scp -h").await, 0, &help.stdout, "");
+async fn scp_help_and_the_vm_skill_show_how_to_send_an_attachment() -> TestResult {
+    let lab = answering(200, json!({})).await?;
+    let help = lab.run("scp --help").await?;
+    assert_ran(&lab.run("scp -h").await?, 0, &help.stdout, "");
     for (name, text) in [
         ("scp --help", help.stdout.as_str()),
         ("vm", include_str!("../skills/vm/SKILL.md")),
@@ -203,34 +210,40 @@ async fn scp_help_and_the_vm_skill_show_how_to_send_an_attachment() {
             assert!(text.contains(told), "{name}: {told}");
         }
     }
+    Ok(())
 }
 
 /// Hanging up ends a command, so nothing is left for Dekopon's Stop to end.
 #[test]
-fn the_component_leaves_no_work_behind_to_report() {
-    let component = std::fs::read(support::component()).unwrap();
+fn the_component_leaves_no_work_behind_to_report() -> TestResult {
+    let component = std::fs::read(support::component()?).unwrap();
     let imports = |name: &[u8]| component.windows(name.len()).any(|part| part == name);
     assert!(imports(b"dekopon:http/client"));
     assert!(!imports(b"dekopon:stop"));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_vm_named_by_its_profile_alone_is_the_runners_default() {
-    let lab = answering(200, executed(0, "", "")).await;
-    lab.run("ssh qa -- true").await;
+async fn a_vm_named_by_its_profile_alone_is_the_runners_default() -> TestResult {
+    let lab = answering(200, executed(0, "", "")).await?;
+    lab.run("ssh qa -- true").await?;
     lab.run("ssh --timeout 5 --secret drn:secret:vm/token qa/default -- true")
-        .await;
-    assert_eq!(lab.lines(), ["POST /runner/v1/sessions/qa.default/exec"; 2]);
+        .await?;
     assert_eq!(
-        lab.seen.lock().unwrap()[1].json(),
+        lab.lines()?,
+        ["POST /runner/v1/sessions/qa.default/exec"; 2]
+    );
+    assert_eq!(
+        lab.seen.lock().unwrap()[1].json()?,
         json!({"argv": ["true"], "deadlineMs": 5_000})
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_command_ends_as_it_ended_in_the_vm() {
+async fn a_command_ends_as_it_ended_in_the_vm() -> TestResult {
     let ended = |exit_code: i32, stdout: &str, stderr: &str, truncated: bool, timed_out: bool| json!({"outcome":"executed","exitCode":exit_code,"stdout":stdout,"stderr":stderr,"truncated":truncated,"timedOut":timed_out});
-    let (lab, slot) = changing().await;
+    let (lab, slot) = changing().await?;
     for (answer, status, stdout, stderr) in [
         (
             ended(0, "out", "warning\n", false, false),
@@ -266,18 +279,19 @@ async fn a_command_ends_as_it_ended_in_the_vm() {
         ),
     ] {
         *slot.lock().unwrap() = (200, answer);
-        let ran = lab.run("ssh qa/buyer -- work").await;
+        let ran = lab.run("ssh qa/buyer -- work").await?;
         assert_ran(&ran, status, stdout, stderr);
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_long_stderr_keeps_its_end_and_says_how_to_get_the_rest() {
+async fn a_long_stderr_keeps_its_end_and_says_how_to_get_the_rest() -> TestResult {
     let stderr = format!("{}é the cause\n", "noise\n".repeat(400));
-    let (lab, slot) = changing().await;
+    let (lab, slot) = changing().await?;
     for code in [0, 2] {
         *slot.lock().unwrap() = (200, executed(code, "", &stderr));
-        let ran = lab.run("ssh qa -- make").await;
+        let ran = lab.run("ssh qa -- make").await?;
         assert_eq!(i32::from(ran.status), code);
         assert!(ran.stderr.starts_with(
             "ssh: stderr had 2413 bytes and this is the end of it; for all of it on stdout: ssh qa -- sh -c 'COMMAND 2>&1'\n"
@@ -285,32 +299,34 @@ async fn a_long_stderr_keeps_its_end_and_says_how_to_get_the_rest() {
         assert!(ran.stderr.trim_end().ends_with("noise\né the cause"));
         assert!(ran.stderr.len() <= 1_024);
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refusal_for_room_names_the_callers_vms_and_exits_75() {
+async fn a_refusal_for_room_names_the_callers_vms_and_exits_75() -> TestResult {
     let message = "This machine's VMs may use 2304 MiB and 2304 are in use; this one needs 1152. Yours: travel.buyer, idle 12 min; travel.default, idle 3 min. Close travel.buyer, or expect room in about 18 min if idle VMs stay idle.";
-    let lab = answering(400, refused("quota", message)).await;
+    let lab = answering(400, refused("quota", message)).await?;
     let told = "This machine's VMs may use 2304 MiB and 2304 are in use; this one needs 1152. Yours: travel/buyer, idle 12 min; travel, idle 3 min. Close travel/buyer, or expect room in about 18 min if idle VMs stay idle.";
     assert_ran(
-        &lab.run("ssh qa -- true").await,
+        &lab.run("ssh qa -- true").await?,
         75,
         "",
         &format!("ssh: {told}"),
     );
     let lab = lab.chat("text/csv", b"a");
     assert_ran(
-        &lab.run("scp chat-asset:1 qa:a.csv").await,
+        &lab.run("scp chat-asset:1 qa:a.csv").await?,
         75,
         "",
         &format!("scp: {told}"),
     );
-    assert_eq!(lab.lines().len(), 2, "nothing is tried again");
+    assert_eq!(lab.lines()?.len(), 2, "nothing is tried again");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn what_did_not_run_says_why_in_the_runners_words() {
-    let (lab, slot) = changing().await;
+async fn what_did_not_run_says_why_in_the_runners_words() -> TestResult {
+    let (lab, slot) = changing().await?;
     let mut sent = 0;
     for (status, answer, stderr) in [
         (
@@ -382,15 +398,16 @@ async fn what_did_not_run_says_why_in_the_runners_words() {
         ),
     ] {
         *slot.lock().unwrap() = (status, answer);
-        assert_ran(&lab.run("ssh qa/buyer -- true").await, 255, "", stderr);
+        assert_ran(&lab.run("ssh qa/buyer -- true").await?, 255, "", stderr);
         sent += 1;
-        assert_eq!(lab.lines().len(), sent, "nothing is tried again");
+        assert_eq!(lab.lines()?.len(), sent, "nothing is tried again");
     }
+    Ok(())
 }
 
 /// The broker passes on 1 KiB, and a site can answer a login with a whole page.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sites_long_words_push_out_no_slot_and_no_advice() {
+async fn a_sites_long_words_push_out_no_slot_and_no_advice() -> TestResult {
     let page = "<p>é sorry</p>\n".repeat(280);
     let failed = |name: &str, status: u16, message: &str| json!({"name":name,"kind":"jwt","stage":"sign_in","code":"refused","retryable":status >= 500,"status":status,"message":message});
     let lab = answering(
@@ -401,8 +418,8 @@ async fn a_sites_long_words_push_out_no_slot_and_no_advice() {
             failed("admin", 403, &page),
         ])),
     )
-    .await;
-    let ran = lab.run("ssh qa -- true").await;
+    .await?;
+    let ran = lab.run("ssh qa -- true").await?;
     assert_eq!((ran.status, ran.stdout.as_str()), (255, ""));
     let text = ran.stderr.strip_suffix('\n').unwrap();
     assert!(
@@ -428,15 +445,34 @@ async fn a_sites_long_words_push_out_no_slot_and_no_advice() {
     ] {
         assert!(line.starts_with(start) && line.ends_with('…'), "{line}");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_runner_fixture_json_reaches_the_caller_as_a_parse_error() -> TestResult {
+    let lab = Lab::new(|_| {
+        let budget: Value = serde_json::from_str("{")?;
+        Ok(Answer::json(200, json!({"sessions": [], "budget": budget})))
+    })
+    .await?;
+    let Err(error) = lab.run("ssh --list").await else {
+        return Err("a broken fixture must not look like a lost reply".into());
+    };
+    let cause = error.downcast::<serde_json::Error>()?;
+    assert!(cause.is_eof());
+    assert_eq!((cause.line(), cause.column()), (1, 1));
+    Ok(())
 }
 
 /// A runner that is restarted drops its connections, and the command may have done its work by then.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_answer_says_what_may_have_happened_and_only_then() {
+async fn a_lost_answer_says_what_may_have_happened_and_only_then() -> TestResult {
     for answer in [Answer::lost as fn() -> Answer, || {
         Answer::json(200, executed(0, "half", "")).claiming(400)
     }] {
-        let lab = Lab::new(move |_| answer()).await.chat("text/csv", b"a");
+        let lab = Lab::new(move |_| Ok(answer()))
+            .await?
+            .chat("text/csv", b"a");
         for (line, stderr) in [
             (
                 "ssh qa -- browse click button Pay",
@@ -455,17 +491,17 @@ async fn a_lost_answer_says_what_may_have_happened_and_only_then() {
                 "ssh: the runner's answer did not arrive: protocol: HTTP transport failed",
             ),
         ] {
-            assert_ran(&lab.run(line).await, 255, "", stderr);
+            assert_ran(&lab.run(line).await?, 255, "", stderr);
         }
-        assert_eq!(lab.lines().len(), 4, "nothing is tried again");
+        assert_eq!(lab.lines()?.len(), 4, "nothing is tried again");
     }
 
     // Nothing listens there any more, so nothing can have run.
     let gone = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = gone.local_addr().unwrap().to_string();
     drop(gone);
-    let lab = Lab::against(&authority, json!({}), Arc::default())
-        .await
+    let lab = Lab::against(&authority, json!({}))
+        .await?
         .chat("text/csv", b"a");
     for (line, word) in [
         ("ssh qa -- true", "ssh"),
@@ -474,18 +510,21 @@ async fn a_lost_answer_says_what_may_have_happened_and_only_then() {
     ] {
         let told =
             format!("{word}: the request did not reach the runner: connect: HTTP transport failed");
-        assert_ran(&lab.run(line).await, 255, "", &told);
+        assert_ran(&lab.run(line).await?, 255, "", &told);
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_into_a_directory_stays_in_that_directory() {
-    let lab = Lab::new(|seen| match seen.method.as_str() {
-        "GET" => Answer::file(b"clip"),
-        _ => Answer::empty(),
+async fn a_copy_into_a_directory_stays_in_that_directory() -> TestResult {
+    let lab = Lab::new(|seen| {
+        Ok(match seen.method.as_str() {
+            "GET" => Answer::file(b"clip"),
+            _ => Answer::empty(),
+        })
     })
-    .await;
-    lab.run("scp qa:clip.mp4 .").await;
+    .await?;
+    lab.run("scp qa:clip.mp4 .").await?;
     let cases = [
         ("", "clip.mp4"),
         (".", "clip.mp4"),
@@ -497,30 +536,31 @@ async fn a_copy_into_a_directory_stays_in_that_directory() {
         ("/", "/clip.mp4"),
     ];
     for (directory, _) in cases {
-        let ran = lab.run(&format!("scp clip.mp4 qa:{directory}")).await;
+        let ran = lab.run(&format!("scp clip.mp4 qa:{directory}")).await?;
         assert_eq!(ran.status, 0, "{directory}: {}", ran.stderr);
     }
     assert_eq!(
-        lab.lines()[1..],
+        lab.lines()?[1..],
         cases.map(|(_, path)| format!("PUT /runner/v1/sessions/qa.default/files?path={path}"))
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stdin_goes_to_the_command_and_too_much_of_it_starts_no_vm() {
-    let lab = answering(200, executed(0, "", "")).await;
+async fn stdin_goes_to_the_command_and_too_much_of_it_starts_no_vm() -> TestResult {
+    let lab = answering(200, executed(0, "", "")).await?;
     let ran = lab
         .run_with("ssh qa -- cat", Some("prix: 3 €\n".as_bytes()), None)
-        .await;
+        .await?;
     assert_eq!(ran.status, 0, "{}", ran.stderr);
-    assert_eq!(lab.seen.lock().unwrap()[0].json()["stdin"], "prix: 3 €\n");
+    assert_eq!(lab.seen.lock().unwrap()[0].json()?["stdin"], "prix: 3 €\n");
     // The command is 2 + 2 + 3 bytes of the 24,576.
     let most = vec![b'a'; 24_576 - 7];
-    let ran = lab.run_with("ssh qa -- cat", Some(&most), None).await;
+    let ran = lab.run_with("ssh qa -- cat", Some(&most), None).await?;
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     let ran = lab
         .run_with("ssh qa -- cat", Some(&vec![b'a'; most.len() + 1]), None)
-        .await;
+        .await?;
     assert_ran(
         &ran,
         255,
@@ -529,17 +569,18 @@ async fn stdin_goes_to_the_command_and_too_much_of_it_starts_no_vm() {
     );
     let ran = lab
         .run_with("ssh qa -- cat", Some(b"PK\x03\x04\xff"), None)
-        .await;
+        .await?;
     assert_eq!(ran.status, 255);
     assert!(
         ran.stderr
             .starts_with("ssh: not run: stdin must be UTF-8 text; copy the file in with scp")
     );
-    assert_eq!(lab.lines().len(), 2);
+    assert_eq!(lab.lines()?.len(), 2);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_listing_shows_every_state_and_a_stopped_vms_disk() {
+async fn the_listing_shows_every_state_and_a_stopped_vms_disk() -> TestResult {
     let lab = answering(
         200,
         json!({
@@ -548,12 +589,12 @@ async fn the_listing_shows_every_state_and_a_stopped_vms_disk() {
                 {"sessionId":"s-2","name":"buyer","profile":"travel","state":"down","reason":"boot_failure","memoryMiB":512,"ageSeconds":4000,"idleSeconds":3700,"endsInSeconds":0}
             ],
             "stopped": [{"name":"old","profile":"qa","diskMiB":4096,"diskUsedMiB":310,"idleSeconds":7200}],
-            "budget": budget()
+            "budget": budget()?
         }),
     )
-    .await;
+    .await?;
     assert_ran(
-        &lab.run("ssh --list").await,
+        &lab.run("ssh --list").await?,
         0,
         "\
 VM            STATE                MEMORY    DISK             IDLE       ENDS IF UNUSED
@@ -566,29 +607,30 @@ This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
 ",
         "",
     );
+    Ok(())
 }
 
 /// The answers are the runner's own: its README, and its test of three profiles.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_listing_ends_with_the_vms_there_are_what_each_opens_and_its_logins() {
+async fn the_listing_ends_with_the_vms_there_are_what_each_opens_and_its_logins() -> TestResult {
     const TODAY: &str = "\
 You have no VMs.
 
 You run 1 of 2 VMs.
 This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
 ";
-    let (lab, slot) = changing().await;
+    let (lab, slot) = changing().await?;
     // No VM there is, and a runner from before `profiles`.
     for answer in [
-        json!({"sessions": [], "budget": budget(), "profiles": []}),
-        json!({"sessions": [], "budget": budget()}),
+        json!({"sessions": [], "budget": budget()?, "profiles": []}),
+        json!({"sessions": [], "budget": budget()?}),
     ] {
         *slot.lock().unwrap() = (200, answer);
-        assert_ran(&lab.run("ssh --list").await, 0, TODAY, "");
+        assert_ran(&lab.run("ssh --list").await?, 0, TODAY, "");
     }
     *slot.lock().unwrap() = (
         200,
-        json!({"sessions": [], "budget": budget(), "profiles": [
+        json!({"sessions": [], "budget": budget()?, "profiles": [
             {"name":"qa","opens":["https://*.site.example"],"takes":["persona"],"memoryMiB":1152},
             {"name":"travel","opens":["https://z.example:8443","http://a.example"],"takes":[],"memoryMiB":1152},
             {"name":"build","opens":["https://b.example"],"takes":["admin","site"],"memoryMiB":640}
@@ -604,28 +646,32 @@ VMs you can ask for:
 If a rule refuses a start, that is final: this person or this chat isn't allowed that VM. Say so, and don't try another name.
 ";
     assert_ran(
-        &lab.run("ssh --list").await,
+        &lab.run("ssh --list").await?,
         0,
         &format!("{TODAY}{there_are}"),
         "",
     );
+    Ok(())
 }
 
 /// The runner lists every profile to everybody, so the broker's policy has the last word.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_listed_vm_that_policy_forbids_is_refused_by_the_broker_and_not_as_a_wrong_name() {
-    let lab = Lab::new(|seen| match seen.method.as_str() {
-        "GET" => Answer::json(
-            200,
-            json!({"sessions": [], "budget": budget(), "profiles": [
-                {"name":FENCED,"opens":["https://a.example"],"takes":[],"memoryMiB":1152}
-            ]}),
-        ),
-        _ => Answer::json(200, executed(0, "", "")),
+async fn a_listed_vm_that_policy_forbids_is_refused_by_the_broker_and_not_as_a_wrong_name()
+-> TestResult {
+    let lab = Lab::new(|seen| {
+        Ok(match seen.method.as_str() {
+            "GET" => Answer::json(
+                200,
+                json!({"sessions": [], "budget": budget()?, "profiles": [
+                    {"name":FENCED,"opens":["https://a.example"],"takes":[],"memoryMiB":1152}
+                ]}),
+            ),
+            _ => Answer::json(200, executed(0, "", "")),
+        })
     })
-    .await
+    .await?
     .chat("text/csv", b"a");
-    let ran = lab.run("ssh --list").await;
+    let ran = lab.run("ssh --list").await?;
     assert!(
         ran.stdout
             .contains("\n  fenced  1152 MiB  opens https://a.example\n")
@@ -655,23 +701,24 @@ async fn a_listed_vm_that_policy_forbids_is_refused_by_the_broker_and_not_as_a_w
             ],
         ),
     ] {
-        let ran = lab.run(&line).await;
+        let ran = lab.run(&line).await?;
         assert_ne!(ran.status, 0, "{line}");
         for told in told {
             assert!(ran.stderr.contains(told), "{line}: {}", ran.stderr);
         }
         assert!(!ran.stderr.contains("no profile"), "{}", ran.stderr);
     }
-    assert_eq!(lab.lines(), ["GET /runner/v1/sessions"]);
+    assert_eq!(lab.lines()?, ["GET /runner/v1/sessions"]);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_or_close_that_failed_says_what_is_left() {
+async fn a_stop_or_close_that_failed_says_what_is_left() -> TestResult {
     let kept = "Disks are not kept here, so a stop would delete travel.buyer's files. Close travel.buyer to delete them, or leave it running.";
-    let (lab, slot) = changing().await;
+    let (lab, slot) = changing().await?;
     *slot.lock().unwrap() = (409, json!({"error":"disk_not_kept","message":kept}));
     assert_ran(
-        &lab.run("ssh --stop travel/buyer").await,
+        &lab.run("ssh --stop travel/buyer").await?,
         255,
         "",
         "ssh: Disks are not kept here, so a stop would delete travel/buyer's files. Close travel/buyer to delete them, or leave it running.",
@@ -694,38 +741,40 @@ async fn a_stop_or_close_that_failed_says_what_is_left() {
         ),
     ] {
         *slot.lock().unwrap() = (status, json!({"error": error}));
-        assert_ran(&lab.run("ssh --close travel/buyer").await, 255, "", stderr);
+        assert_ran(&lab.run("ssh --close travel/buyer").await?, 255, "", stderr);
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_name_with_a_space_or_a_sign_reaches_the_runner_whole() {
-    let lab = serving(b"menu").await;
+async fn a_name_with_a_space_or_a_sign_reaches_the_runner_whole() -> TestResult {
+    let lab = serving(b"menu").await?;
     let ran = lab
         .run("scp 'qa/buyer:/artifacts/café menu+50%&#1.txt' 'out menu.txt'")
-        .await;
+        .await?;
     assert_ran(
         &ran,
         0,
         "copied qa/buyer:/artifacts/café menu+50%&#1.txt to out menu.txt, 4 bytes\n",
         "",
     );
-    let ran = lab.run("scp 'qa/buyer:my list.txt'").await;
+    let ran = lab.run("scp 'qa/buyer:my list.txt'").await?;
     assert_eq!(ran.attached, [("text/plain".into(), b"menu".to_vec())]);
     assert_eq!(
-        lab.lines(),
+        lab.lines()?,
         [
             "GET /runner/v1/sessions/qa.buyer/files?path=/artifacts/caf%C3%A9%20menu%2B50%25%26%231.txt",
             "GET /runner/v1/sessions/qa.buyer/files?path=my%20list.txt",
         ]
     );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_file_attaches_as_what_it_is_with_its_bytes_unchanged() {
+async fn every_file_attaches_as_what_it_is_with_its_bytes_unchanged() -> TestResult {
     // Bytes that are neither text nor base64, with a zero and line ends of both kinds.
     const BYTES: &[u8] = b"PK\x03\x04\x00\xff\xfe\r\n\n%PDF-1.7\n\x80";
-    let lab = serving(BYTES).await;
+    let lab = serving(BYTES).await?;
     for (name, content_type) in [
         (
             "sales.xlsx",
@@ -749,7 +798,7 @@ async fn every_file_attaches_as_what_it_is_with_its_bytes_unchanged() {
         ("all.zip", "application/octet-stream"),
         ("Makefile", "application/octet-stream"),
     ] {
-        let ran = lab.run(&format!("scp qa:/artifacts/{name}")).await;
+        let ran = lab.run(&format!("scp qa:/artifacts/{name}")).await?;
         assert_eq!(ran.status, 0, "{name}: {}", ran.stderr);
         assert_eq!(
             ran.attached,
@@ -757,10 +806,11 @@ async fn every_file_attaches_as_what_it_is_with_its_bytes_unchanged() {
             "{name}"
         );
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_that_went_wrong_leaves_nothing_behind() {
+async fn a_copy_that_went_wrong_leaves_nothing_behind() -> TestResult {
     for (answer, stderr) in [
         (
             (|| Answer::file(b"whole").with_body(b"other")) as fn() -> Answer,
@@ -785,13 +835,13 @@ async fn a_copy_that_went_wrong_leaves_nothing_behind() {
             "scp: not copied: There is no qa.default.png in qa.",
         ),
     ] {
-        let lab = Lab::new(move |_| answer()).await;
-        let ran = lab.run("scp qa:/artifacts/a.png").await;
+        let lab = Lab::new(move |_| Ok(answer())).await?;
+        let ran = lab.run("scp qa:/artifacts/a.png").await?;
         assert_ran(&ran, 255, "", stderr);
         assert!(ran.attached.is_empty());
-        let ran = lab.run("scp qa:/artifacts/a.png out.png").await;
+        let ran = lab.run("scp qa:/artifacts/a.png out.png").await?;
         assert_ran(&ran, 255, "", stderr);
-        let ran = lab.run("scp out.png qa:a.png").await;
+        let ran = lab.run("scp out.png qa:a.png").await?;
         assert_ran(
             &ran,
             255,
@@ -799,29 +849,33 @@ async fn a_copy_that_went_wrong_leaves_nothing_behind() {
             "scp: out.png in the workspace: there is no such file or directory",
         );
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_download_that_breaks_off_attaches_nothing() {
-    let lab = Lab::new(|_| Answer::file(b"half").claiming(400)).await;
-    let ran = lab.run("scp qa:/artifacts/a.png").await;
+async fn a_download_that_breaks_off_attaches_nothing() -> TestResult {
+    let lab = Lab::new(|_| Ok(Answer::file(b"half").claiming(400))).await?;
+    let ran = lab.run("scp qa:/artifacts/a.png").await?;
     assert_ne!(ran.status, 0);
     assert!(ran.attached.is_empty());
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_replaces_a_workspace_file_and_needs_its_directory() {
-    let lab = Lab::new(|seen| match seen.method.as_str() {
-        "GET" => Answer::file(seen.target.as_bytes()),
-        _ => Answer::empty(),
+async fn a_copy_replaces_a_workspace_file_and_needs_its_directory() -> TestResult {
+    let lab = Lab::new(|seen| {
+        Ok(match seen.method.as_str() {
+            "GET" => Answer::file(seen.target.as_bytes()),
+            _ => Answer::empty(),
+        })
     })
-    .await;
+    .await?;
     for from in ["first", "second"] {
-        let ran = lab.run(&format!("scp qa:{from} kept.txt")).await;
+        let ran = lab.run(&format!("scp qa:{from} kept.txt")).await?;
         assert_eq!(ran.status, 0, "{}", ran.stderr);
     }
-    lab.run("scp kept.txt qa:").await;
-    let ran = lab.run("scp qa:third no/such/kept.txt").await;
+    lab.run("scp kept.txt qa:").await?;
+    let ran = lab.run("scp qa:third no/such/kept.txt").await?;
     assert_ran(
         &ran,
         255,
@@ -835,15 +889,18 @@ async fn a_copy_replaces_a_workspace_file_and_needs_its_directory() {
         "PUT /runner/v1/sessions/qa.default/files?path=kept.txt"
     );
     assert_eq!(seen[2].body, seen[1].target.as_bytes());
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_largest_file_fits_both_ways_and_one_byte_more_does_not() {
-    let lab = Lab::new(|seen| match seen.method.as_str() {
-        "GET" => Answer::file(&vec![7; 8 * 1024 * 1024]),
-        _ => Answer::empty(),
+async fn the_largest_file_fits_both_ways_and_one_byte_more_does_not() -> TestResult {
+    let lab = Lab::new(|seen| {
+        Ok(match seen.method.as_str() {
+            "GET" => Answer::file(&vec![7; 8 * 1024 * 1024]),
+            _ => Answer::empty(),
+        })
     })
-    .await
+    .await?
     .chat("application/zip", &vec![7; 8 * 1024 * 1024])
     .chat("application/zip", &vec![7; 8 * 1024 * 1024 + 1]);
     for line in [
@@ -852,23 +909,23 @@ async fn the_largest_file_fits_both_ways_and_one_byte_more_does_not() {
         "scp big.zip qa:again.zip",
         "scp chat-asset:1 qa:big.zip",
     ] {
-        let ran = lab.run(line).await;
+        let ran = lab.run(line).await?;
         assert_eq!(ran.status, 0, "{line}: {}", ran.stderr);
     }
     assert_eq!(lab.seen.lock().unwrap()[2].body.len(), 8 * 1024 * 1024);
-    let ran = lab.run("scp chat-asset:2 qa:big.zip").await;
+    let ran = lab.run("scp chat-asset:2 qa:big.zip").await?;
     assert_ran(
         &ran,
         255,
         "",
         "scp: the file has 8388609 bytes and scp carries 8388608 (8 MiB); split or shrink it",
     );
-    assert_eq!(lab.lines().len(), 4);
+    assert_eq!(lab.lines()?.len(), 4);
 
     // The runner serves files of up to 64 MiB.
-    let lab = Lab::new(|_| Answer::file(&vec![7; 64 * 1024 * 1024])).await;
+    let lab = Lab::new(|_| Ok(Answer::file(&vec![7; 64 * 1024 * 1024]))).await?;
     for line in ["scp qa:huge.zip", "scp qa:huge.zip ."] {
-        let ran = lab.run(line).await;
+        let ran = lab.run(line).await?;
         assert_ran(
             &ran,
             255,
@@ -877,11 +934,12 @@ async fn the_largest_file_fits_both_ways_and_one_byte_more_does_not() {
         );
         assert!(ran.attached.is_empty());
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_in_that_was_refused_or_lost_says_so() {
-    let (lab, slot) = changing().await;
+async fn a_copy_in_that_was_refused_or_lost_says_so() -> TestResult {
+    let (lab, slot) = changing().await?;
     let lab = lab.chat("text/csv", b"a,b\n");
     let mut sent = 0;
     for (status, answer, stderr) in [
@@ -907,54 +965,65 @@ async fn a_copy_in_that_was_refused_or_lost_says_so() {
         ),
     ] {
         *slot.lock().unwrap() = (status, answer);
-        assert_ran(&lab.run("scp chat-asset:1 qa:a.csv").await, 255, "", stderr);
+        assert_ran(
+            &lab.run("scp chat-asset:1 qa:a.csv").await?,
+            255,
+            "",
+            stderr,
+        );
         sent += 1;
-        assert_eq!(lab.lines().len(), sent, "nothing is tried again");
+        assert_eq!(lab.lines()?.len(), sent, "nothing is tried again");
     }
-    let ran = lab.run("scp chat-asset:9 qa:a.csv").await;
+    let ran = lab.run("scp chat-asset:9 qa:a.csv").await?;
     assert_ne!(ran.status, 0);
     assert!(ran.stderr.contains("chat-asset:9"), "{}", ran.stderr);
-    assert_eq!(lab.lines().len(), sent);
+    assert_eq!(lab.lines()?.len(), sent);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_a_workspace_the_attach_form_is_named_and_no_request_is_made() {
+async fn without_a_workspace_the_attach_form_is_named_and_no_request_is_made() -> TestResult {
     let lab = Lab::with_settings(json!({"workspace": false}), |seen| {
-        match seen.method.as_str() {
+        Ok(match seen.method.as_str() {
             "GET" => Answer::file(b"png"),
             _ => Answer::empty(),
-        }
+        })
     })
-    .await
+    .await?
     .chat("text/csv", b"a");
     let told = "scp: there is no workspace here. `scp VM:PATH`, without the `.`, attaches the file for the chat; `scp chat-asset:N VM:PATH` copies a chat file in";
-    assert_ran(&lab.run("scp qa:/artifacts/a.png .").await, 255, "", told);
-    assert_ran(&lab.run("scp a.png qa:a.png").await, 255, "", told);
-    assert!(lab.lines().is_empty());
-    assert_eq!(lab.run("scp qa:/artifacts/a.png").await.attached.len(), 1);
-    assert_eq!(lab.run("scp chat-asset:1 qa:a.csv").await.status, 0);
+    assert_ran(&lab.run("scp qa:/artifacts/a.png .").await?, 255, "", told);
+    assert_ran(&lab.run("scp a.png qa:a.png").await?, 255, "", told);
+    assert!(lab.lines()?.is_empty());
+    assert_eq!(lab.run("scp qa:/artifacts/a.png").await?.attached.len(), 1);
+    assert_eq!(lab.run("scp chat-asset:1 qa:a.csv").await?.status, 0);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_setting_that_is_wrong_is_the_operators_to_fix() {
+async fn a_setting_that_is_wrong_is_the_operators_to_fix() -> TestResult {
     for settings in [
         json!({"unknown": true}),
         json!({"workspace": "no"}),
         json!({"baseUrl": "https://user@runner.example"}),
     ] {
-        let lab = Lab::with_settings(settings.clone(), |_| Answer::empty()).await;
-        let ran = lab.run("ssh --list").await;
+        let lab = Lab::with_settings(settings.clone(), |_| Ok(Answer::empty())).await?;
+        let ran = lab.run("ssh --list").await?;
         assert_ne!(ran.status, 0, "{settings}");
-        assert!(lab.lines().is_empty());
+        assert!(lab.lines()?.is_empty());
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_login_the_caller_may_not_use_reaches_no_runner() {
-    let lab = answering(200, executed(0, "", "")).await;
-    let ran = lab.run("ssh --secret drn:secret:vm/other qa -- true").await;
+async fn a_login_the_caller_may_not_use_reaches_no_runner() -> TestResult {
+    let lab = answering(200, executed(0, "", "")).await?;
+    let ran = lab
+        .run("ssh --secret drn:secret:vm/other qa -- true")
+        .await?;
     assert_ne!(ran.status, 0);
-    assert!(lab.lines().is_empty());
+    assert!(lab.lines()?.is_empty());
+    Ok(())
 }
 
 fn starting_with(logins: &[(&str, &str, Option<&str>)]) -> String {
@@ -969,8 +1038,9 @@ fn starting_with(logins: &[(&str, &str, Option<&str>)]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bearer() {
-    let lab = answering(200, executed(0, "", "")).await;
+async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bearer() -> TestResult
+{
+    let lab = answering(200, executed(0, "", "")).await?;
     let cases = [
         &[("persona", BUYER, None)][..],
         &[("persona", BUYER, Some("https://pr-12.site.example"))],
@@ -986,7 +1056,7 @@ async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bea
         if index == cases.len() - 1 {
             line = line.replacen("ssh", "ssh --secret drn:secret:vm/token", 1);
         }
-        assert_ran(&lab.run(&line).await, 0, "", "");
+        assert_ran(&lab.run(&line).await?, 0, "", "");
     }
     // The stub has already refused any request without the runner's bearer.
     let seen = lab.seen.lock().unwrap();
@@ -1010,17 +1080,18 @@ async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bea
                 .collect::<Vec<_>>()
         );
     }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
-    let lab = answering(200, executed(0, "", "")).await;
+async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() -> TestResult {
+    let lab = answering(200, executed(0, "", "")).await?;
     let ran = lab
         .run(&starting_with(&[
             ("persona", BUYER, None),
             ("admin", UNGRANTED, None),
         ]))
-        .await;
+        .await?;
     assert_ne!(ran.status, 0);
     assert!(
         ran.stderr
@@ -1034,7 +1105,7 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
             &starting_with(&[("persona", BRIEF, None)]),
             Duration::from_secs(3),
         )
-        .await;
+        .await?;
     assert_ne!(ran.status, 0);
     assert!(
         ran.stderr
@@ -1049,7 +1120,7 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
             BUYER,
             Some("https://other.example"),
         )]))
-        .await;
+        .await?;
     assert_ne!(ran.status, 0);
     assert!(
         ran.stderr.contains(
@@ -1058,14 +1129,16 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() {
         "{}",
         ran.stderr
     );
-    assert!(lab.lines().is_empty());
+    assert!(lab.lines()?.is_empty());
+    Ok(())
 }
 
 /// The gateway drops a call when a person presses Stop or a script is ended.
 #[tokio::test(flavor = "multi_thread")]
-async fn hanging_up_closes_the_connection_and_sends_nothing_more() {
+async fn hanging_up_closes_the_connection_and_sends_nothing_more() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = listener.local_addr().unwrap().to_string();
+    let lab = Lab::against(&authority, json!({})).await?;
     let (arrived, waiting) = tokio::sync::oneshot::channel();
     let runner = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
@@ -1089,24 +1162,20 @@ async fn hanging_up_closes_the_connection_and_sends_nothing_more() {
             std::thread::sleep(Duration::from_millis(20));
         }
     });
-    let lab = Lab::against(
-        &authority,
-        json!({}),
-        Arc::new(Mutex::new(Vec::<Seen>::new())),
-    )
-    .await;
     let (hang_up, cancelled) = tokio::sync::watch::channel(false);
     let started = Instant::now();
-    let (ran, ()) = tokio::join!(
+    let (ran, ()) = tokio::try_join!(
         lab.run_with("ssh qa -- sleep 200", None, Some(cancelled)),
         async {
-            waiting.await.unwrap();
-            hang_up.send(true).unwrap();
+            waiting.await?;
+            hang_up.send(true)?;
+            Ok(())
         }
-    );
+    )?;
     assert_ne!(ran.status, 0);
     assert!(started.elapsed() < Duration::from_secs(30));
     tokio::task::spawn_blocking(move || runner.join().unwrap())
         .await
         .unwrap();
+    Ok(())
 }
