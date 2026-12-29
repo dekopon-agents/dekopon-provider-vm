@@ -12,8 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 use support::{
-    Answer, BRIEF, BUYER, FENCED, Lab, Ran, SELLER, TestResult, UNGRANTED, executed, login_token,
-    refused,
+    Answer, BRIEF, BUYER, ExampleMap, FENCED, Lab, Ran, SELLER, TestResult, UNGRANTED, executed,
+    login_token, refused,
 };
 
 const BUDGET: &str =
@@ -227,7 +227,7 @@ fn the_component_leaves_no_work_behind_to_report() -> TestResult {
 async fn a_vm_named_by_its_profile_alone_is_the_runners_default() -> TestResult {
     let lab = answering(200, executed(0, "", "")).await?;
     lab.run("ssh qa -- true").await?;
-    lab.run("ssh --timeout 5 --secret drn:secret:vm/token qa/default -- true")
+    lab.run("ssh --timeout 5 --secret drn:secret:vm/blue qa/default -- true")
         .await?;
     assert_eq!(
         lab.lines()?,
@@ -500,7 +500,7 @@ async fn a_lost_answer_says_what_may_have_happened_and_only_then() -> TestResult
     let gone = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = gone.local_addr().unwrap().to_string();
     drop(gone);
-    let lab = Lab::against(&authority, json!({}))
+    let lab = Lab::against(&authority, json!({}), ExampleMap::SecureFile)
         .await?
         .chat("text/csv", b"a");
     for (line, word) in [
@@ -1033,6 +1033,133 @@ async fn a_login_the_caller_may_not_use_reaches_no_runner() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn example_bootstrap_can_request_only_the_two_named_accounts() -> TestResult {
+    use serde::Deserialize as _;
+    let documents =
+        serde_yaml_ng::Deserializer::from_str(include_str!("../examples/bootstrap-rbac.yaml"))
+            .map(Value::deserialize)
+            .collect::<Result<Vec<_>, _>>()?;
+    let [role, binding] = documents.as_slice() else {
+        return Err("expected a Role and RoleBinding".into());
+    };
+    assert_eq!(role["kind"], "Role");
+    assert_eq!(role["metadata"]["namespace"], "vm-clients");
+    assert_eq!(binding["kind"], "RoleBinding");
+    assert_eq!(binding["metadata"]["namespace"], "vm-clients");
+    assert_eq!(
+        binding["roleRef"],
+        json!({"apiGroup":"rbac.authorization.k8s.io","kind":"Role","name":role["metadata"]["name"]})
+    );
+    assert_eq!(
+        binding["subjects"],
+        json!([{"kind":"ServiceAccount","namespace":"broker","name":"vm-bootstrap"}])
+    );
+    let rules = role["rules"].as_array().ok_or("missing rules")?;
+    assert_eq!(rules.len(), 1);
+    let rule = &rules[0];
+    assert_eq!(rule["apiGroups"], json!([""]));
+    assert_eq!(rule["resources"], json!(["serviceaccounts/token"]));
+    assert_eq!(rule["verbs"], json!(["create"]));
+    let names = rule["resourceNames"]
+        .as_array()
+        .ok_or("unrestricted token creation")?;
+    assert_eq!(names.len(), 2);
+    for (name, allowed) in [("vm-blue", true), ("vm-green", true), ("unrelated", false)] {
+        assert_eq!(names.contains(&json!(name)), allowed, "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn example_runner_and_site_access_by_principal() -> TestResult {
+    const SITE: &str = "https://pr-12.site.example";
+    for map in [ExampleMap::SecureFile, ExampleMap::TokenRequest] {
+        let mut lab = Lab::with_map(json!({}), map, |seen| {
+            if seen.method != "POST" {
+                assert!(!seen.head.contains("x-dekopon-vm-precondition:"));
+            }
+            Ok(match seen.line().as_str() {
+                "GET /runner/v1/sessions" => {
+                    Answer::json(200, json!({"sessions": [], "budget": budget()?}))
+                }
+                "PUT /runner/v1/sessions/qa.default/files?path=cart.csv" => Answer::empty(),
+                "GET /runner/v1/sessions/qa.default/files?path=cart.csv" => Answer::file(b"cart"),
+                "POST /runner/v1/sessions/qa.default/exec" => {
+                    let sent = sent_logins(seen)?;
+                    assert_eq!(sent.len(), 1);
+                    assert_eq!(sent[0]["name"], "persona");
+                    assert!(sent[0]["value"] == login_token(BUYER, Some(SITE)));
+                    Answer::json(200, executed(0, "opened\n", ""))
+                }
+                line => return Err(format!("unexpected runner call {line}").into()),
+            })
+        })
+        .await?
+        .chat("text/csv", b"cart");
+        for (caller, other) in [("blue", "green"), ("green", "blue")] {
+            lab.caller = caller;
+            let before = lab.lines()?.len();
+            for line in [
+                "ssh --list",
+                "scp chat-asset:1 qa:cart.csv",
+                "scp qa:cart.csv",
+            ] {
+                let ran = lab.run(line).await?;
+                assert_eq!(ran.status, 0, "{map:?} {caller} {line}: {}", ran.stderr);
+            }
+            assert_eq!(lab.lines()?.len(), before + 3);
+            let refused = lab
+                .run(&format!("ssh --list --secret drn:secret:vm/{other}"))
+                .await?;
+            assert_ne!(refused.status, 0);
+            assert!(
+                refused.stderr.contains("can't be used here"),
+                "{}",
+                refused.stderr
+            );
+            let login = |site: &str| {
+                format!("ssh --precondition persona={BUYER}@{site} qa -- browse open {site}")
+            };
+            if caller == "blue" {
+                let wrong_site = lab.run(&login("https://pr-13.site.example")).await?;
+                assert_ne!(wrong_site.status, 0);
+                assert!(
+                    wrong_site
+                        .stderr
+                        .contains(&format!("persona: {BUYER} is good only for {SITE}.")),
+                    "{}",
+                    wrong_site.stderr
+                );
+                assert_eq!(lab.lines()?.len(), before + 3);
+                assert_ran(&lab.run(&login(SITE)).await?, 0, "opened\n", "");
+                assert_eq!(lab.lines()?.len(), before + 4);
+            } else {
+                let refused = lab.run(&login(SITE)).await?;
+                assert_ne!(refused.status, 0);
+                assert!(
+                    refused
+                        .stderr
+                        .contains("persona: this login can't be used here"),
+                    "{}",
+                    refused.stderr
+                );
+                assert_eq!(lab.lines()?.len(), before + 3);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sent_logins(seen: &support::Seen) -> TestResult<Vec<Value>> {
+    let header = seen
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix("x-dekopon-vm-precondition: v1."))
+        .ok_or("missing site login")?;
+    Ok(serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header)?)?)
+}
+
 fn starting_with(logins: &[(&str, &str, Option<&str>)]) -> String {
     let logins: String = logins
         .iter()
@@ -1061,7 +1188,7 @@ async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bea
     for (index, logins) in cases.iter().enumerate() {
         let mut line = starting_with(logins);
         if index == cases.len() - 1 {
-            line = line.replacen("ssh", "ssh --secret drn:secret:vm/token", 1);
+            line = line.replacen("ssh", "ssh --secret drn:secret:vm/blue", 1);
         }
         assert_ran(&lab.run(&line).await?, 0, "", "");
     }
@@ -1070,22 +1197,12 @@ async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bea
     assert_eq!(seen.len(), cases.len());
     for (seen, logins) in seen.iter().zip(cases) {
         assert_eq!(seen.line(), "POST /runner/v1/sessions/qa.default/exec");
-        let header = seen
-            .head
-            .lines()
-            .find_map(|line| line.strip_prefix("x-dekopon-vm-precondition: v1."))
-            .unwrap();
-        let sent: Vec<Value> =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
-        assert_eq!(
-            sent.iter()
-                .map(|login| (login["name"].clone(), login["value"].clone()))
-                .collect::<Vec<_>>(),
-            logins
-                .iter()
-                .map(|(slot, login, site)| (json!(slot), json!(login_token(login, *site))))
-                .collect::<Vec<_>>()
-        );
+        let sent = sent_logins(seen)?;
+        assert_eq!(sent.len(), logins.len());
+        for (actual, (slot, login, site)) in sent.iter().zip(logins) {
+            assert_eq!(actual["name"], *slot);
+            assert!(actual["value"] == login_token(login, *site));
+        }
     }
     Ok(())
 }
@@ -1124,14 +1241,14 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() -> Test
     let ran = lab
         .run(&starting_with(&[(
             "persona",
-            BUYER,
+            SELLER,
             Some("https://other.example"),
         )]))
         .await?;
     assert_ne!(ran.status, 0);
     assert!(
         ran.stderr.contains(
-            "persona: drn:secret:site/buyer is good only for a site of https://*.site.example."
+            "persona: drn:secret:site/seller is good only for a site of https://*.site.example."
         ),
         "{}",
         ran.stderr
@@ -1145,7 +1262,7 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() -> Test
 async fn hanging_up_closes_the_connection_and_sends_nothing_more() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = listener.local_addr().unwrap().to_string();
-    let lab = Lab::against(&authority, json!({})).await?;
+    let lab = Lab::against(&authority, json!({}), ExampleMap::SecureFile).await?;
     let (arrived, waiting) = tokio::sync::oneshot::channel();
     let runner = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();

@@ -40,8 +40,6 @@ use tokio::{
 pub type TestError = Box<dyn std::error::Error + Send + Sync>;
 pub type TestResult<T = ()> = Result<T, TestError>;
 
-const SECRET: &str = "drn:secret:vm/token";
-const TOKEN: &str = "broker-only-test-token";
 pub const BUYER: &str = "drn:secret:site/buyer";
 pub const SELLER: &str = "drn:secret:site/seller";
 /// A login that expires a second after it is signed.
@@ -59,20 +57,36 @@ const EXAMPLE: &str = include_str!("../../examples/broker.yaml");
 const POLICIES: &str = include_str!("../../examples/policies.cedar");
 
 #[derive(Debug)]
-struct Resolver;
+struct Resolver {
+    accounts: BTreeMap<SecretDrn, String>,
+    buyer_site: String,
+}
 
 #[async_trait]
 impl SecretResolver for Resolver {
-    async fn resolve(&self, _: &SecretDrn) -> Result<SecretMaterial, SecretResolutionError> {
-        Ok(SecretMaterial::new(TOKEN.as_bytes().to_vec()))
+    async fn resolve(&self, secret: &SecretDrn) -> Result<SecretMaterial, SecretResolutionError> {
+        let account = self
+            .accounts
+            .get(secret)
+            .ok_or(SecretResolutionError::permanent("unknown runner"))?;
+        Ok(SecretMaterial::new(
+            format!("offline-identity-{account}").into_bytes(),
+        ))
     }
-    /// Every login here is good for the sites of one family.
     fn check_vm_site(&self, secret: &SecretDrn, site: Option<&str>) -> Result<(), VmLoginError> {
         match site {
-            Some(site) if !site.ends_with(".site.example") => Err(VmLoginError::OutsideFamily {
-                secret: secret.clone(),
-                domain: "site.example".into(),
-            }),
+            Some(site) if secret.as_str() == BUYER && site != self.buyer_site => {
+                Err(VmLoginError::OtherSite {
+                    secret: secret.clone(),
+                    aud: self.buyer_site.clone(),
+                })
+            }
+            Some(site) if secret.as_str() != BUYER && !site.ends_with(".site.example") => {
+                Err(VmLoginError::OutsideFamily {
+                    secret: secret.clone(),
+                    domain: "site.example".into(),
+                })
+            }
             Some(_) | None => Ok(()),
         }
     }
@@ -101,14 +115,14 @@ pub fn component() -> TestResult<PathBuf> {
         })
 }
 
-fn context() -> TestResult<AuthenticatedContext> {
+fn context(caller: &str) -> TestResult<AuthenticatedContext> {
     Ok(AuthenticatedContext::attested_chat(
-        "example-caller".parse()?,
+        format!("{caller}-caller").parse()?,
         Actor::Agent {
-            agent: "example-agent".parse()?,
+            agent: format!("{caller}-agent").parse()?,
         },
         "gateway".parse()?,
-        "drn:slack:user:example:user".parse()?,
+        format!("drn:slack:user:example:{caller}").parse()?,
         ChatScopeClaim {
             level: None,
             participant: None,
@@ -276,14 +290,14 @@ struct Runner {
 }
 
 impl Runner {
-    async fn respond(&self, seen: &Mutex<Vec<Seen>>) -> TestResult {
+    async fn respond(&self, seen: &Mutex<Vec<Seen>>, caller: &str) -> TestResult {
         let (mut stream, _) = self.listener.accept().await?;
         let request =
             tokio::time::timeout(Duration::from_secs(20), read_request(&mut stream)).await??;
         seen.lock()
             .map_err(|e| e.to_string())?
             .push(request.clone());
-        let bearer = format!("authorization: bearer {TOKEN}\r\n");
+        let bearer = format!("authorization: bearer offline-identity-vm-{caller}\r\n");
         let head = request.head.to_ascii_lowercase();
         let reply = if head.matches("authorization:").count() != 1 || !head.contains(&bearer) {
             Answer::json(401, json!({"error":"unauthorized","reason":"malformed"}))
@@ -305,6 +319,7 @@ pub struct Ran {
 
 pub struct Lab {
     pub broker: Broker,
+    pub caller: &'static str,
     pub seen: Mutex<Vec<Seen>>,
     runner: Option<Runner>,
     pub assets: AssetDirectory,
@@ -324,9 +339,17 @@ impl Lab {
         settings: Value,
         answer: impl Fn(&Seen) -> TestResult<Answer> + Send + Sync + 'static,
     ) -> TestResult<Self> {
+        Self::with_map(settings, ExampleMap::WithTestLogins, answer).await
+    }
+
+    pub async fn with_map(
+        settings: Value,
+        map: ExampleMap,
+        answer: impl Fn(&Seen) -> TestResult<Answer> + Send + Sync + 'static,
+    ) -> TestResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let authority = listener.local_addr()?.to_string();
-        let mut lab = Self::against(&authority, settings).await?;
+        let mut lab = Self::against(&authority, settings, map).await?;
         lab.runner = Some(Runner {
             listener,
             answer: Box::new(answer),
@@ -336,7 +359,7 @@ impl Lab {
 
     /// A broker with the example's grants, limits, bindings and policy for the runner at
     /// `authority`.
-    pub async fn against(authority: &str, settings: Value) -> TestResult<Self> {
+    pub async fn against(authority: &str, settings: Value, map: ExampleMap) -> TestResult<Self> {
         // Storage refuses a group-writable parent, including one created under umask 002.
         let root = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -357,10 +380,42 @@ impl Lab {
             None
         };
         let provider: dekopon_core::ProviderId = "vm".parse()?;
-        let logins = [BUYER, SELLER, BRIEF, UNGRANTED]
-            .into_iter()
-            .map(str::parse::<SecretDrn>)
-            .collect::<Result<Vec<_>, _>>()?;
+        let (mut bindings, resolver) = map.load(authority, &example)?;
+        let mut agents = BTreeMap::new();
+        for (name, agent) in example["agents"].as_object().ok_or("missing agents")? {
+            let credentials: AgentCredentials =
+                serde_json::from_value(agent["credentials"].clone())?;
+            agents.insert(name.parse::<dekopon_core::AgentId>()?, credentials);
+        }
+        let mut policies = POLICIES.to_owned();
+        if matches!(map, ExampleMap::WithTestLogins) {
+            let listed = agents
+                .get_mut(&"blue-agent".parse::<dekopon_core::AgentId>()?)
+                .ok_or("missing blue agent")?
+                .by_provider
+                .get_mut(&provider)
+                .ok_or("missing vm credentials")?;
+            let buyer = bindings
+                .iter()
+                .find(|binding| binding.secret.as_str() == BUYER)
+                .ok_or("missing buyer binding")?
+                .clone();
+            for login in [SELLER, BRIEF, UNGRANTED] {
+                listed.pick.insert(login.parse()?);
+                bindings.push(SecretUseBinding {
+                    binding_id: format!(
+                        "login-{}",
+                        login.rsplit_once('/').ok_or("missing login name")?.1
+                    ),
+                    secret: login.parse()?,
+                    ..buyer.clone()
+                });
+            }
+            policies.push_str(&format!(r#"
+            @id("login") permit(principal == Dekopon::Principal::"blue-caller", action == Dekopon::Action::"secret.use", resource) when {{ context.capability == "vm.exec" && context.sink == "vmPrecondition" && [Dekopon::Secret::"{SELLER}", Dekopon::Secret::"{BRIEF}"].contains(resource) }};
+            @id("fenced") forbid(principal, action, resource) when {{ context has request }} when {{ context.request.url.path like "/runner/v1/sessions/{FENCED}.*" }};
+            "#));
+        }
         // Two that store the same component at once fail.
         static LOADING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let loading = LOADING.lock().await;
@@ -408,14 +463,23 @@ impl Lab {
             .ok_or("missing provider manifest")?
             .capabilities
             .clone();
+        let callers = ["blue", "green"].map(|caller| {
+            let name = format!("{caller}-caller");
+            assert_eq!(
+                example["principals"][&name]["subjects"],
+                json!([format!("drn:slack:user:example:{caller}")])
+            );
+            name.parse()
+        });
         let world = PolicyWorld::new(
-            ["example-caller".parse()?],
+            callers.into_iter().collect::<Result<Vec<_>, _>>()?,
             capabilities
                 .iter()
                 .map(|capability| (capability.id.clone(), provider.clone())),
         )?
-        .with_secrets(logins.iter().cloned().chain([SECRET.parse()?]));
+        .with_secrets(bindings.iter().map(|binding| binding.secret.clone()));
         let vm = &example["capabilities"]["vm"];
+
         let mut entries = Vec::new();
         for capability in capabilities {
             let mut constraints = vm["constraints"].clone();
@@ -441,24 +505,7 @@ impl Lab {
                 },
             ));
         }
-        let catalog = ConstraintCatalog::new(entries)?;
-        let mut credentials: AgentCredentials =
-            serde_json::from_value(example["agents"]["example-agent"]["credentials"].clone())?;
-        for listed in credentials.by_provider.values_mut() {
-            listed.pick.extend(logins.iter().cloned());
-        }
-        let catalog = catalog
-            .with_agent_credentials(BTreeMap::from([("example-agent".parse()?, credentials)]));
-        let policies = format!(
-            r#"{POLICIES}
-            @id("login") permit(principal == Dekopon::Principal::"example-caller", action == Dekopon::Action::"secret.use", resource) when {{ context.capability == "vm.exec" && context.sink == "vmPrecondition" && [Dekopon::Secret::"{BUYER}", Dekopon::Secret::"{SELLER}", Dekopon::Secret::"{BRIEF}"].contains(resource) }};
-            @id("fenced") forbid(principal, action, resource) when {{ context has request }} when {{ context.request.url.path like "/runner/v1/sessions/{FENCED}.*" }};
-            "#
-        );
-        let mut bindings = bindings(authority)?;
-        for login in logins {
-            bindings.push(login_binding(authority, login)?);
-        }
+        let catalog = ConstraintCatalog::new(entries)?.with_agent_credentials(agents);
         let broker = Broker::new(
             registry,
             "broker".parse()?,
@@ -467,10 +514,11 @@ impl Lab {
             IdentityDirectory::empty(),
             BrokerLimits::default(),
         )?
-        .with_secret_catalog(SecretCatalog::new(bindings, Arc::new(Resolver))?)?;
+        .with_secret_catalog(SecretCatalog::new(bindings, Arc::new(resolver))?)?;
         Ok(Self {
             broker,
             runner: None,
+            caller: "blue",
             seen: Mutex::default(),
             assets,
             calls: AtomicU64::new(0),
@@ -558,7 +606,7 @@ impl Lab {
         stdout: OwnedFd,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> TestResult<Ran> {
-        let context = context()?;
+        let context = context(self.caller)?;
         let ended = |status, stdout: String, stderr| {
             Ok(Ran {
                 status,
@@ -632,7 +680,7 @@ impl Lab {
             loop {
                 tokio::select! {
                     result = &mut invocation => break result?,
-                    reply = runner.respond(&self.seen) => reply?,
+                    reply = runner.respond(&self.seen, self.caller) => reply?,
                 }
             }
         } else {
@@ -698,84 +746,112 @@ fn merge(base: &mut Value, top: &Value) {
     }
 }
 
-/// What the README tells an operator to bind for a login.
-fn login_binding(authority: &str, login: SecretDrn) -> TestResult<SecretUseBinding> {
-    let (_, name) = login
-        .as_str()
-        .rsplit_once('/')
-        .ok_or("missing login name")?;
-    Ok(SecretUseBinding {
-        binding_id: format!("login-{name}"),
-        secret: login,
-        capabilities: ["vm.exec".parse()?].into(),
-        sink: SecretSinkKind::VmPrecondition,
-        basic_username: None,
-        header: None,
-        allowed_hosts: vec![authority.into()],
-        allowed_methods: vec!["POST".into()],
-        allowed_paths: vec![HttpPathRule::SegmentPrefix {
-            path: "/runner/v1/sessions".into(),
-        }],
-        allow_query: false,
-        max_injections: 1,
-    })
+#[derive(Clone, Copy, Debug)]
+pub enum ExampleMap {
+    SecureFile,
+    TokenRequest,
+    /// Other command tests also exercise multiple slots, expiry and forbidden profiles.
+    WithTestLogins,
 }
 
-/// The bindings in the example's commented secret-map fragment, for the runner at `authority`.
-fn bindings(authority: &str) -> TestResult<Vec<SecretUseBinding>> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Binding {
-        id: String,
-        capabilities: std::collections::BTreeSet<dekopon_core::CapabilityId>,
-        sink: dekopon_core::SecretSinkKind,
-        #[serde(rename = "allowedHosts")]
-        _allowed_hosts: Vec<String>,
-        allowed_methods: Vec<String>,
-        allowed_paths: Vec<Value>,
-        allow_query: bool,
-        max_injections: u32,
-    }
-    let mut fragment = String::new();
-    for line in EXAMPLE
-        .lines()
-        .skip_while(|line| !line.starts_with("# apiVersion: dekopon.dev/secret-map/"))
-    {
-        fragment.push_str(
-            line.strip_prefix("# ")
-                .ok_or("expected commented secret map")?,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Binding {
+    id: String,
+    capabilities: std::collections::BTreeSet<dekopon_core::CapabilityId>,
+    sink: SecretSinkKind,
+    allowed_hosts: Vec<String>,
+    allowed_methods: Vec<String>,
+    allowed_paths: Vec<HttpPathRule>,
+    allow_query: bool,
+    max_injections: u32,
+}
+
+impl ExampleMap {
+    fn load(
+        self,
+        authority: &str,
+        example: &Value,
+    ) -> TestResult<(Vec<SecretUseBinding>, Resolver)> {
+        let mut yaml = include_str!("../../examples/secret-map.yaml").to_owned();
+        if matches!(self, Self::TokenRequest) {
+            yaml = yaml
+                .lines()
+                .filter(|line| !line.contains("kind: secureFile"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace("#    ", "    ");
+        }
+        let host = example["providerSettings"]["vm"]["baseUrl"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("https://"))
+            .ok_or("missing VM authority")?;
+        assert_eq!(
+            example["capabilities"]["vm"]["constraints"]["http"]["allowedHosts"],
+            json!([host])
         );
-        fragment.push('\n');
+        let map: Value = serde_yaml_ng::from_str(&yaml)?;
+        let mut accounts = BTreeMap::new();
+        let mut buyer_site = None;
+        let mut bindings = Vec::new();
+        for entry in map["secrets"].as_array().ok_or("missing secrets")? {
+            let secret: SecretDrn = serde_json::from_value(entry["drn"].clone())?;
+            assert_eq!(entry["destinations"], json!([host]));
+            let source = &entry["source"];
+            if secret.as_str() == BUYER {
+                assert_eq!(source["kind"], "signedJwt");
+                buyer_site = Some(serde_json::from_value(source["aud"].clone())?);
+            } else {
+                // Simulate issuance or file contents from the configured identity, never the DRN.
+                let account = match self {
+                    Self::TokenRequest => {
+                        assert_eq!(source["kind"], "kubernetesTokenRequest");
+                        assert_eq!(source["namespace"], "vm-clients");
+                        assert_eq!(source["audience"], "vm-runner");
+                        assert_eq!(source["expirationSeconds"], 600);
+                        source["serviceAccount"]
+                            .as_str()
+                            .ok_or("missing service account")?
+                    }
+                    Self::SecureFile | Self::WithTestLogins => {
+                        assert_eq!(source["kind"], "secureFile");
+                        source["path"]
+                            .as_str()
+                            .and_then(|p| p.strip_prefix("/run/dekopon/"))
+                            .ok_or("missing runner file")?
+                    }
+                };
+                accounts.insert(secret.clone(), account.to_owned());
+            }
+            for mut binding in serde_json::from_value::<Vec<Binding>>(entry["bindings"].clone())? {
+                assert_eq!(binding.allowed_hosts, [host]);
+                // The loopback runner serves under an ingress prefix.
+                for rule in &mut binding.allowed_paths {
+                    let (HttpPathRule::Exact { path } | HttpPathRule::SegmentPrefix { path }) =
+                        rule;
+                    path.insert_str(0, "/runner");
+                }
+                bindings.push(SecretUseBinding {
+                    binding_id: binding.id,
+                    secret: secret.clone(),
+                    capabilities: binding.capabilities,
+                    sink: binding.sink,
+                    basic_username: None,
+                    header: None,
+                    allowed_hosts: vec![authority.into()],
+                    allowed_methods: binding.allowed_methods,
+                    allowed_paths: binding.allowed_paths,
+                    allow_query: binding.allow_query,
+                    max_injections: binding.max_injections,
+                });
+            }
+        }
+        Ok((
+            bindings,
+            Resolver {
+                accounts,
+                buyer_site: buyer_site.ok_or("missing buyer login")?,
+            },
+        ))
     }
-    let map: Value = serde_yaml_ng::from_str(&fragment)?;
-    let bindings: Vec<Binding> = serde_json::from_value(map["secrets"][0]["bindings"].clone())?;
-    bindings
-        .into_iter()
-        .map(|binding| {
-            Ok(SecretUseBinding {
-                binding_id: binding.id,
-                secret: SECRET.parse()?,
-                capabilities: binding.capabilities,
-                sink: binding.sink,
-                basic_username: None,
-                header: None,
-                allowed_hosts: vec![authority.into()],
-                allowed_methods: binding.allowed_methods,
-                allowed_paths: binding
-                    .allowed_paths
-                    .into_iter()
-                    .map(|mut rule| {
-                        // The stub serves under a prefix, as a runner behind an ingress does.
-                        rule["path"] = json!(format!(
-                            "/runner{}",
-                            rule["path"].as_str().ok_or("expected binding path")?
-                        ));
-                        Ok(serde_json::from_value(rule)?)
-                    })
-                    .collect::<TestResult<_>>()?,
-                allow_query: binding.allow_query,
-                max_injections: binding.max_injections,
-            })
-        })
-        .collect()
 }
