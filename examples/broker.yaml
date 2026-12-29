@@ -4,8 +4,10 @@ policiesPath: policies.cedar
 secretMapPath: /etc/dekopon/secret-map.yaml
 providers: [/opt/dekopon/providers/vm-provider.wasm]
 principals:
-  example-caller:
-    subjects: [drn:slack:user:example:user]
+  blue-caller:
+    subjects: [drn:slack:user:example:blue]
+  green-caller:
+    subjects: [drn:slack:user:example:green]
 providerSettings:
   vm:
     baseUrl: https://vm-runner.vm-runner.svc.cluster.local:8443
@@ -30,11 +32,17 @@ storage:
   maxNamespaceBytes: 67108864
   maxFileBytes: 16777216
   maxOpenHandles: 256
-# The login each command uses unless it names another with --secret.
+# See secret-map.yaml for both runner sources. Only blue can request the site login.
 agents:
-  example-agent:
+  blue-agent:
     credentials:
-      vm: ["drn:secret:vm/token"]
+      vm:
+        default: [drn:secret:vm/blue]
+        pick: [drn:secret:site/buyer]
+  green-agent:
+    credentials:
+      vm:
+        default: [drn:secret:vm/green]
 capabilities:
   vm:
     constraints:
@@ -81,76 +89,3 @@ capabilities:
           timeoutMs: 60000
           http:
             allowedMethods: [DELETE]
-
-# Owner-only secret-map fragment; never put token bytes in providerSettings.
-# Separate bindings scope each capability to its method and route family.
-# Rules are exact or segmentPrefix paths, not wildcards.
-# The secureFile is a broker-owned 0600 regular file, not a projected-token symlink.
-# apiVersion: dekopon.dev/secret-map/v1alpha1
-# mapRevision: vm-example
-# secrets:
-#   - drn: drn:secret:vm/token
-#     destinations: [vm-runner.vm-runner.svc.cluster.local:8443]
-#     source: {kind: secureFile, path: /run/dekopon/vm-token}
-#     projection: {format: utf8}
-#     bindings:
-#       - id: vm-exec-token
-#         capabilities: [vm.exec]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # POST /v1/sessions/{vm}/exec
-#         allowedMethods: [POST]
-#         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/sessions}
-#         allowQuery: false
-#         maxInjections: 1
-#       - id: vm-copy-in-token
-#         capabilities: [vm.copy-in]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # PUT /v1/sessions/{vm}/files?path=PATH: the path travels in the query.
-#         allowedMethods: [PUT]
-#         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/sessions}
-#         allowQuery: true
-#         maxInjections: 1
-#       - id: vm-copy-out-token
-#         capabilities: [vm.copy-out]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # GET /v1/sessions/{vm}/files?path=PATH: the path travels in the query.
-#         allowedMethods: [GET]
-#         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/sessions}
-#         allowQuery: true
-#         maxInjections: 1
-#       - id: vm-session-list-token
-#         capabilities: [vm.session.list]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # GET /v1/sessions
-#         allowedMethods: [GET]
-#         allowedPaths:
-#           - {match: exact, path: /v1/sessions}
-#         allowQuery: false
-#         maxInjections: 1
-#       - id: vm-session-stop-token
-#         capabilities: [vm.session.stop]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # POST /v1/sessions/{vm}/stop
-#         allowedMethods: [POST]
-#         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/sessions}
-#         allowQuery: false
-#         maxInjections: 1
-#       - id: vm-session-close-token
-#         capabilities: [vm.session.close]
-#         sink: httpBearer
-#         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
-#         # DELETE /v1/sessions/{vm}
-#         allowedMethods: [DELETE]
-#         allowedPaths:
-#           - {match: segmentPrefix, path: /v1/sessions}
-#         allowQuery: false
-#         maxInjections: 1

@@ -78,7 +78,7 @@ fn the_front_matter_holds_only_the_skills_name_and_a_description() {
 
 #[test]
 fn the_skills_name_no_drn_url_or_installation_value() {
-    // examples/ names no profile; these are its caller, agent, host and
+    // examples/ names no profile; these are its callers, agents, host and
     // authority, plus the profile the repository's own tests use.
     for (name, text, _) in SKILLS {
         // An SVG file has to name its namespace; it is not an address to open.
@@ -87,8 +87,10 @@ fn the_skills_name_no_drn_url_or_installation_value() {
             "drn:",
             "://",
             "www.",
-            "example-caller",
-            "example-agent",
+            "blue-caller",
+            "blue-agent",
+            "green-caller",
+            "green-agent",
             "vm-runner.vm-runner",
             "com.xrl",
             "travel",

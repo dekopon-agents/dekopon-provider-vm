@@ -1,0 +1,18 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: request-runner-tokens, namespace: vm-clients}
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+    resourceNames: [vm-blue, vm-green]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: request-runner-tokens, namespace: vm-clients}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: request-runner-tokens
+subjects:
+  - {kind: ServiceAccount, namespace: broker, name: vm-bootstrap}
