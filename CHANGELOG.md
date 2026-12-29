@@ -2,9 +2,26 @@
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-29
+
+- Show how two principals reach the VM runner with separate service accounts (#45)
+
+## 0.15.0 - 2026-12-28
+
+- fix: set audio content types on files attached from a VM (#44)
+
+## 0.14.0 - 2026-12-28
+
+- Propagate VM test fixture failures through the calling test (#43)
+
+## 0.13.0 - 2026-12-26
+
 - The help, the `vm` skill and the README say what `ssh --precondition` does with the vm-runner release after 0.10.0: it signs the VM's browser in to the site before the command runs, on a running VM too, and leaves no login in the VM. Deploy that runner and its guest image first.
 - When a sign-in fails, `ssh` prints a line for each slot with the site's status, whether to run the same command again, and the site's words.
 - When a VM needs a login that wasn't given, `ssh` names the `--precondition` to add for each missing slot, and says to ask the operator if `ssh --help` lists no login for it.
+- Follow the shared workflows at main (#37)
+- Show the full asset reference in scp help and the VM skill (#42)
+- Release from main, without a pull request (#40)
 
 ## 0.12.0 — 2026-12-25
 
