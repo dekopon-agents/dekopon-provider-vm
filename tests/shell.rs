@@ -1,7 +1,7 @@
-//! The agent's shell with `ssh` in it. The shell runs a script in a process of its own, which is this
-//! program started again, so this test has a `main` and no harness.
+// The shell runs a script in a process of its own, which is this program started again, so this
+// test has a `main` and no harness.
 
-#[allow(dead_code)] // `commands.rs` uses the rest.
+#[allow(dead_code)]
 mod support;
 
 use dekopon_process::{Limits, ShellThreads, TreeContext};
@@ -26,7 +26,6 @@ fn main() -> TestResult<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The agent's shell, with the lab's broker behind its command words.
 struct Shell {
     lab: Lab,
     runtime: tokio::runtime::Handle,
@@ -117,7 +116,6 @@ async fn a_script_branches_on_the_commands_status_and_pipes_its_output() -> Test
         Ok(outputs)
     })
     .await??;
-    // The blank line is the empty stderr of `false`, which the SDK ends with a newline.
     assert_eq!(outputs[0].trim_start_matches('\n'), "no");
     assert_eq!(outputs[1], "a\nb");
     assert_eq!(outputs[2], "careful\nyes");

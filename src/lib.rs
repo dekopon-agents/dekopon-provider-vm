@@ -1,4 +1,4 @@
-//! Broker-only imports deliberately prevent execution under a direct, non-broker host.
+// Broker-only imports deliberately prevent execution under a direct, non-broker host.
 
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
@@ -22,25 +22,16 @@ use copy::Here;
 use failure::VmError;
 use vm::{Executed, Runner, VmName};
 
-// The `vm` and `vm-pictures` Agent Skills: untrusted model text that grants nothing.
 dekopon_provider_sdk::skills!("vm/SKILL.md", "vm-pictures/SKILL.md");
 
-/// Broker-authorized VM provider.
 pub struct Vm;
-/// Runs one command in a VM and waits for it.
 pub struct Exec;
-/// Copies one file into a VM.
 pub struct CopyIn;
-/// Copies one file out of a VM.
 pub struct CopyOut;
-/// Lists the caller's VMs and the budget.
 pub struct SessionList;
-/// Ends a VM and keeps its files.
 pub struct SessionStop;
-/// Ends a VM and deletes its files.
 pub struct SessionClose;
 
-/// The `ssh` and `scp` argv.
 pub struct VmArgs {
     words: Vec<String>,
 }
@@ -104,13 +95,12 @@ impl Provider for Vm {
     }
 }
 
-/// Owner-authored configuration.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     base_url: Base,
-    /// Whether this deployment grants the copies a workspace. The host replaces the whole result
-    /// of a call that touches a workspace it does not have, so the owner says it here.
+    // The host replaces the whole result of a call that touches a workspace it does not have, so
+    // the owner says here whether there is one.
     #[serde(default = "granted")]
     workspace: bool,
 }
@@ -258,7 +248,6 @@ fn piped(budget: usize) -> Result<String, VmError> {
     String::from_utf8(bytes).map_err(VmError::StdinNotText)
 }
 
-/// Prints what the command printed and exits as it did.
 fn finish(executed: Executed, vm: &VmName, seconds: u32, out: &mut Stdout) -> Result<(), VmError> {
     let Executed {
         exit_code,
@@ -308,14 +297,12 @@ fn finish(executed: Executed, vm: &VmName, seconds: u32, out: &mut Stdout) -> Re
     }
 }
 
-/// `timeout(1)`'s exit status.
 const TIMED_OUT: u8 = 124;
 
-/// What the broker passes on of a call's stderr. It cuts the end off, where a compiler or a script
-/// says what went wrong.
+// The broker passes on this much of a call's stderr and cuts off the end, where a compiler or a
+// script says what went wrong.
 pub(crate) const STDERR: usize = 1_024;
 
-/// The provider's own lines, then the command's stderr or as much of its end as fits.
 fn with_stderr(mut lines: String, stderr: &str, vm: &VmName) -> String {
     if lines.len() + stderr.len() <= STDERR {
         lines.push_str(stderr);
@@ -330,7 +317,7 @@ fn with_stderr(mut lines: String, stderr: &str, vm: &VmName) -> String {
     lines
 }
 
-/// The SDK writes stderr only for a failure, and a command can succeed with something on it.
+// The SDK writes stderr only for a failure, and a command can succeed with something on it.
 #[cfg(target_arch = "wasm32")]
 fn write_stderr(text: &str) {
     dekopon_provider_sdk::export_bindings::dekopon::stdio::streams::write_stderr(text);
@@ -341,8 +328,8 @@ fn write_stderr(text: &str) {
     eprint!("{text}");
 }
 
-/// Both copies are local writes: the broker gives a workspace to no external write, and gives a
-/// local write the whole of it, though copying in only reads.
+// Local writes, because the broker gives a workspace to no external write, and only a local write
+// gets the whole of it.
 type CopyNeeds = (Http, Assets, Storage<Workspace>, ProviderSettings<Settings>);
 
 fn copying((http, assets, workspace, settings): CopyNeeds) -> (Runner, Here) {

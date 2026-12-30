@@ -1,5 +1,3 @@
-//! `scp`: one file into a VM, or out of it to the workspace or the chat.
-
 use crate::command::{MAX_PATH, file_name};
 use crate::failure::{Doing, VmError};
 use crate::vm::{Runner, VmName, is_asset, refusal};
@@ -10,7 +8,6 @@ use dekopon_provider_sdk::provider::{
 };
 use sha2::{Digest, Sha256};
 
-/// The largest file one copy carries.
 pub(crate) const LIMIT: u64 = 8 * 1024 * 1024;
 const CHUNK: usize = 65_536;
 
@@ -51,7 +48,6 @@ pub(crate) fn content_type(name: &str) -> &'static str {
         .map_or("application/octet-stream", |(_, content_type)| content_type)
 }
 
-/// Where a copy's bytes are on this side; `None` for the workspace where there is none.
 pub(crate) struct Here {
     pub(crate) assets: Assets,
     pub(crate) workspace: Option<Storage<Workspace>>,
@@ -63,7 +59,6 @@ impl Here {
     }
 }
 
-/// Copies `from` to `path` in the VM and returns the line that says so.
 pub(crate) fn copy_in(
     runner: &Runner,
     here: &Here,
@@ -110,8 +105,6 @@ pub(crate) fn copy_in(
     Ok(format!("copied {from} to {vm}:{path}\n"))
 }
 
-/// Copies `path` out of the VM to `to` in the workspace, or attaches it for the chat, and returns
-/// the line that says so.
 pub(crate) fn copy_out(
     runner: &Runner,
     here: &Here,
@@ -210,7 +203,7 @@ pub(crate) fn copy_out(
     }
 }
 
-/// Where a file that comes out goes. Neither replaces anything until all of it is here.
+// Where a file that comes out goes. Neither replaces anything until all of it is here.
 enum Sink {
     File {
         file: StagedFile,
@@ -231,7 +224,6 @@ impl Sink {
     }
 }
 
-/// `to` itself, or `name` inside it when it is a directory.
 fn target(workspace: &Storage<Workspace>, to: &str, name: &str) -> Result<String, VmError> {
     let to = here_path(to);
     if to.is_empty() || to.ends_with('/') {
@@ -244,7 +236,7 @@ fn target(workspace: &Storage<Workspace>, to: &str, name: &str) -> Result<String
     })
 }
 
-/// The workspace takes no `.` in a path, and a person types `.` and `./name`.
+// The workspace takes no `.` in a path, and a person types `.` and `./name`.
 fn here_path(path: &str) -> &str {
     if path == "." {
         ""

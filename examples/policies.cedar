@@ -46,3 +46,11 @@ permit(
 ) when {
     context.provider == "vm" && context.capability == "vm.exec" && context.sink == "vmPrecondition"
 };
+
+// The runner lets every caller start every profile. This keeps `qa` for blue. The path starts with
+// whatever path `baseUrl` has.
+@id("qa-is-blues")
+forbid(principal, action, resource)
+when { context has request }
+when { context.request.url.path like "/v1/sessions/qa.*" }
+unless { principal == Dekopon::Principal::"blue-caller" };

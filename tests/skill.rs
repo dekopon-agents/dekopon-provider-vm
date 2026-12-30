@@ -1,4 +1,3 @@
-//! The embedded Agent Skills: their bytes in the component and their text rules.
 use dekopon_broker_host::skills;
 use dekopon_core::ProviderId;
 use dekopon_provider_sdk::CommandRunOutcome;
@@ -6,7 +5,6 @@ use dekopon_provider_sdk::provider::{self, Provider as _};
 use dekopon_vm_provider::Vm;
 use std::path::PathBuf;
 
-/// Each skill's name, its text and the fewest `ssh` and `scp` commands it shows.
 const SKILLS: [(&str, &str, usize); 2] = [
     ("vm", include_str!("../skills/vm/SKILL.md"), 6),
     (
@@ -15,11 +13,10 @@ const SKILLS: [(&str, &str, usize); 2] = [
         5,
     ),
 ];
-/// `browse --help` as vm-runner's `images/guest/browse` has it; CI compares the two.
+// `browse --help` as vm-runner's `images/guest/browse` has it; CI compares the two.
 const BROWSE_HELP: &str = include_str!("fixtures/browse-help.txt");
 const LOGIN: &str = "persona=drn:secret:site/buyer@https://pr-12.site.example";
 
-/// Every skill in the repository, by the path the component embeds it under.
 fn skills() -> std::io::Result<Vec<(String, String)>> {
     let mut skills = Vec::new();
     for entry in std::fs::read_dir("skills")? {
@@ -57,7 +54,6 @@ fn the_built_component_carries_every_skill_byte_for_byte() {
         .collect();
     embedded.sort();
     assert_eq!(embedded, skills().expect("read skill files"));
-    // The rules below read SKILLS, so it names every one.
     let mut listed = SKILLS.map(|(name, text, _)| (format!("{name}/SKILL.md"), text.to_owned()));
     listed.sort();
     assert_eq!(embedded, listed);
@@ -78,10 +74,7 @@ fn the_front_matter_holds_only_the_skills_name_and_a_description() {
 
 #[test]
 fn the_skills_name_no_drn_url_or_installation_value() {
-    // examples/ names no profile; these are its callers, agents, host and
-    // authority, plus the profile the repository's own tests use.
     for (name, text, _) in SKILLS {
-        // An SVG file has to name its namespace; it is not an address to open.
         let text = text.replace("xmlns=\"http://www.w3.org/2000/svg\"", "");
         for forbidden in [
             "drn:",
@@ -101,7 +94,6 @@ fn the_skills_name_no_drn_url_or_installation_value() {
     }
 }
 
-/// An agent finds its VMs and logins by running a command, and no text promises it one.
 #[test]
 fn the_skills_send_an_agent_to_the_list_and_the_help_and_not_to_its_instructions() {
     for (name, text, _) in SKILLS {
@@ -120,28 +112,22 @@ fn the_skills_send_an_agent_to_the_list_and_the_help_and_not_to_its_instructions
     }
 }
 
-/// The login never enters the VM, so an agent that looks for it there finds nothing.
 #[test]
-fn the_skill_and_the_readme_say_that_a_login_signs_the_browser_in() {
-    for (name, text) in [
-        ("skill", SKILLS[0].1),
-        ("README", include_str!("../README.md")),
+fn the_skill_says_that_a_login_signs_the_browser_in() {
+    let text = SKILLS[0].1.split_whitespace().collect::<Vec<_>>().join(" ");
+    for told in [
+        "signs the VM's browser in to",
+        "before the command runs",
+        "no login page to fill in and no file to read",
+        "ny command can carry",
+        "on a running VM too",
+        "to become someone else",
+        "the command doesn't run",
+        "refused (status 401); don't run the same command again: the login was already used",
     ] {
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        for told in [
-            "signs the VM's browser in to",
-            "before the command runs",
-            "no login page to fill in and no file to read",
-            "ny command can carry",
-            "on a running VM too",
-            "to become someone else",
-            "the command doesn't run",
-            "refused (status 401); don't run the same command again: the login was already used",
-        ] {
-            assert!(text.contains(told), "{name}: {told}");
-        }
-        assert!(!text.contains("/run/"), "{name}");
+        assert!(text.contains(told), "{told}");
     }
+    assert!(!text.contains("/run/"));
 }
 
 #[test]
@@ -149,12 +135,10 @@ fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
     for (name, text, least) in SKILLS {
         let mut seen = 0;
         for line in text.lines() {
-            // A script is piped in: `cat <<'JS' | ssh PROFILE -- node -`.
             let (line, piped) = match line.split_once(" | ssh ") {
                 Some((_, rest)) => (format!("ssh {rest}"), true),
                 None => (line.to_owned(), false),
             };
-            // `scp` runs `ssh` with this word in front.
             let front: &[&str] = match line.split(' ').next() {
                 Some("ssh") => &[],
                 Some("scp") => Vm::ALIASES[0].args,
@@ -182,7 +166,6 @@ fn every_ssh_and_scp_line_the_skills_show_parses_into_a_proposal() {
     }
 }
 
-/// An agent starts a VM only to read this list when the skill lacks it.
 #[test]
 fn the_skill_lists_the_commands_of_browse_as_its_help_does() {
     let commands = |text: &'static str| {

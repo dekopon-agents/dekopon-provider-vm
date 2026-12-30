@@ -20,6 +20,7 @@ hostLimits:
   maxHttpRequestBytes: 8650752
   maxHttpResponseBytes: 67371008
 serverLimits:
+  # A broker that stops waits this long for the commands that are running.
   shutdownGraceMs: 300000
 # Files on their way to and from the chat, and the workspace.
 assets:
@@ -32,7 +33,7 @@ storage:
   maxNamespaceBytes: 67108864
   maxFileBytes: 16777216
   maxOpenHandles: 256
-# See secret-map.yaml for both runner sources. Only blue can request the site login.
+# The broker lets an agent use its default login without a permit, so each agent has one of its own.
 agents:
   blue-agent:
     credentials:
@@ -49,6 +50,7 @@ capabilities:
       timeoutMs: 270000
       http:
         propagateTrace: true
+        # With the port: a name alone means 443.
         allowedHosts: [vm-runner.vm-runner.svc.cluster.local:8443]
         allowedMethods: [POST]
         maxRequests: 1
