@@ -1,19 +1,15 @@
-//! `ssh --list`, `--stop` and `--close`.
-
 use crate::failure::{Doing, VmError};
 use crate::vm::{Runner, VmName, json, shown, unexpected, vm_shown};
 use dekopon_provider_sdk::provider::method;
 use serde::Deserialize;
 
-/// `GET /v1/sessions`. Keys this version does not show are ignored.
+// `GET /v1/sessions`. Keys this version does not show are ignored.
 #[derive(Deserialize)]
 struct Listed {
     sessions: Vec<Session>,
-    /// Present where the operator keeps disks.
     #[serde(default)]
     stopped: Vec<Stopped>,
     budget: Budget,
-    /// Every profile there is, the same for every caller. An older runner sends none.
     #[serde(default)]
     profiles: Vec<Profile>,
 }
@@ -21,9 +17,7 @@ struct Listed {
 #[derive(Deserialize)]
 struct Profile {
     name: String,
-    /// The sites a VM of it can reach, as the operator wrote them.
     opens: Vec<String>,
-    /// The slots it needs a login in.
     takes: Vec<String>,
     #[serde(rename = "memoryMiB")]
     memory_mib: u64,
@@ -34,7 +28,6 @@ struct Profile {
 struct Session {
     name: String,
     profile: String,
-    /// `pending`, `ready` or `down`; shown, never acted on.
     state: String,
     reason: Option<String>,
     #[serde(rename = "memoryMiB")]
@@ -70,7 +63,6 @@ struct Budget {
     max_sessions: u32,
 }
 
-/// The table of the caller's VMs, with the budget and the profiles there are under it.
 pub(crate) fn list(runner: &Runner) -> Result<String, VmError> {
     let response = runner.send(runner.request(method::GET, "/v1/sessions")?, Doing::Session)?;
     Ok(table(&json(&response)?))
@@ -140,8 +132,7 @@ fn table(listed: &Listed) -> String {
     text
 }
 
-/// What there is to ask for. The runner doesn't know who may start one, so the text says that a
-/// start can be refused.
+// The runner doesn't know who may start one, so the text says that a start can be refused.
 fn profiles(profiles: &[Profile]) -> String {
     if profiles.is_empty() {
         return String::new();
@@ -187,7 +178,6 @@ fn profiles(profiles: &[Profile]) -> String {
     text
 }
 
-/// A length of time to two units at most.
 fn time(seconds: u64) -> String {
     match (seconds / 3_600, seconds / 60 % 60) {
         (0, 0) => format!("{seconds} s"),
@@ -197,13 +187,11 @@ fn time(seconds: u64) -> String {
     }
 }
 
-/// A stop's refusal explains itself.
 #[derive(Deserialize)]
 struct StopRefusal {
     message: String,
 }
 
-/// A close's refusal is a code alone.
 #[derive(Deserialize)]
 struct CloseRefusal {
     error: CloseCode,
@@ -217,7 +205,6 @@ enum CloseCode {
     SessionDeleteTimeout,
 }
 
-/// Ends the VM and keeps its files.
 pub(crate) fn stop(runner: &Runner, vm: &VmName) -> Result<String, VmError> {
     let route = format!("{}/stop", vm.route());
     let response = runner.send(runner.request(method::POST, &route)?, Doing::Session)?;
@@ -232,7 +219,6 @@ pub(crate) fn stop(runner: &Runner, vm: &VmName) -> Result<String, VmError> {
     })
 }
 
-/// Ends the VM and deletes its files.
 pub(crate) fn close(runner: &Runner, vm: &VmName) -> Result<String, VmError> {
     let response = runner.send(runner.request(method::DELETE, &vm.route())?, Doing::Session)?;
     if response.status == 204 {

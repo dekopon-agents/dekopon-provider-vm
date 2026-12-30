@@ -1,5 +1,3 @@
-//! Every way a call can fail, with the sentence and exit status an agent gets.
-
 use crate::STDERR;
 use crate::command::MAX_BYTES;
 use crate::copy::LIMIT;
@@ -13,18 +11,15 @@ use std::fmt;
 use std::num::NonZeroU8;
 use std::string::FromUtf8Error;
 
-/// Exit status when `ssh` or `scp` itself failed, as OpenSSH has it.
+// The status OpenSSH gives when it fails itself.
 const FAILED: u8 = 255;
-/// Exit status when there is no room for the VM: `EX_TEMPFAIL` of sysexits.
 const NO_ROOM: u8 = 75;
 
-/// What the runner was asked to do.
 #[derive(Clone, Copy, Debug)]
 pub enum Doing {
     Run,
     CopyIn,
     CopyOut,
-    /// A listing, a stop or a close.
     Session,
 }
 
@@ -36,8 +31,6 @@ impl Doing {
         }
     }
 
-    /// What to say when it may have happened though no answer says so. `None` where doing it
-    /// again does no harm.
     const fn unsure(self) -> Option<&'static str> {
         match self {
             Self::Run => Some("the command may have run"),
@@ -47,7 +40,6 @@ impl Doing {
     }
 }
 
-/// Whether the runner can have the request although the broker got no answer.
 const fn may_have_arrived(code: HttpErrorCode) -> bool {
     match code {
         HttpErrorCode::Timeout
@@ -66,20 +58,16 @@ const fn may_have_arrived(code: HttpErrorCode) -> bool {
     }
 }
 
-/// A login that is missing, or that did not sign the VM in.
 #[derive(Debug, Deserialize)]
 pub struct Unmet {
     name: String,
     code: String,
     retryable: bool,
-    /// What the site answered, if it did.
     status: Option<u16>,
-    /// The runner's words or, for a site that refused, up to 4 KiB of the site's own.
     message: Option<String>,
 }
 
 impl Unmet {
-    /// The slot, what happened and what to do, and then the words, on one line.
     fn line(&self) -> (String, String) {
         let mut told = format!("\n  {}: {}", self.name, self.code.replace('_', " "));
         if let Some(status) = self.status {
@@ -105,7 +93,7 @@ impl Unmet {
     }
 }
 
-/// A line for each slot. The words share what `room` the rest leaves, so none pushes out a slot.
+// The words share what `room` the rest leaves, so none pushes out a slot.
 fn unmet_lines(unmet: &[Unmet], room: usize) -> String {
     let lines: Vec<_> = unmet.iter().map(Unmet::line).collect();
     let told: usize = lines.iter().map(|(told, _)| told.len()).sum();
@@ -120,7 +108,6 @@ fn unmet_lines(unmet: &[Unmet], room: usize) -> String {
     text
 }
 
-/// `text`, or as much of its start as fits in `room` bytes with a mark that it was cut.
 fn shortened(text: &str, room: usize) -> Cow<'_, str> {
     const CUT: &str = "…";
     if text.len() <= room {
@@ -132,10 +119,8 @@ fn shortened(text: &str, room: usize) -> Cow<'_, str> {
     }
 }
 
-/// Why a call failed. The provider never sees a credential, so none can be here.
 #[derive(Debug)]
 pub enum VmError {
-    /// Input that fits the schema and no VM, command or path.
     Input(&'static str),
     Stdin(std::io::Error),
     StdinTooLong,
@@ -143,17 +128,14 @@ pub enum VmError {
     Json(serde_json::Error),
     Base(InvalidBase),
     Request(HttpBuildError),
-    /// The broker could not carry the request, or got no answer to it.
     Http {
         doing: Doing,
         cause: HttpError,
     },
-    /// The runner refused the login the broker sent.
     Unauthorized {
         doing: Doing,
         reason: String,
     },
-    /// The memory, the caller's own limit or the disks are full.
     NoRoom {
         doing: Doing,
         message: String,
@@ -164,20 +146,16 @@ pub enum VmError {
         message: Option<String>,
         unmet: Vec<Unmet>,
     },
-    /// The runner says that it doesn't know how the command or the copy ended.
     Unknown {
         doing: Doing,
         message: String,
     },
-    /// A listing, a stop or a close the runner refused.
     Session(String),
-    /// An answer outside the runner's contract.
     Unexpected {
         doing: Doing,
         status: u16,
         body: String,
     },
-    /// The command ended with this status.
     Exited {
         status: NonZeroU8,
         stderr: String,
@@ -193,7 +171,6 @@ pub enum VmError {
         vm: String,
         path: String,
     },
-    /// A file's length or SHA-256 is not what the runner said.
     Damaged,
     OutputClosed(std::io::Error),
 }
@@ -214,7 +191,6 @@ impl fmt::Display for VmError {
             Self::Json(cause) => write!(f, "ssh: the runner's answer makes no sense here: {cause}"),
             Self::Base(cause) => write!(f, "ssh: the operator's baseUrl is wrong: {cause}"),
             Self::Request(cause) => write!(f, "ssh: {cause}"),
-            // The host's own reason, such as an expired login's slot.
             Self::Http {
                 doing,
                 cause:
@@ -288,7 +264,6 @@ impl fmt::Display for VmError {
                     write!(f, ": {}", body.trim())
                 }
             }
-            // The SDK ends the message with a newline of its own.
             Self::Exited { stderr, .. } => f.write_str(stderr.strip_suffix('\n').unwrap_or(stderr)),
             Self::ExitCode(code) => write!(f, "ssh: the runner gave an exit code of {code}"),
             Self::NoWorkspace => f.write_str(

@@ -1,5 +1,3 @@
-//! The `ssh` and `scp` argv grammar. `scp` arrives as `ssh` with [`SCP`] in front.
-
 use crate::vm::{self, VmName};
 use crate::{
     CopyIn, CopyInInput, CopyOut, CopyOutInput, Exec, ExecInput, ListInput, SessionClose,
@@ -10,11 +8,9 @@ use dekopon_provider_sdk::{SecretDrn, SecretUseProposal, VmPrecondition};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-/// The private leading word the `scp` alias adds; a person never types it.
 pub(crate) const SCP: &str = "--scp";
 pub(crate) const MAX_ARGV: usize = 70;
 pub(crate) const MAX_BYTES: usize = 24_576;
-/// The runner's own limit, starting included.
 pub(crate) const MAX_SECONDS: u32 = 240;
 pub(crate) const MAX_PATH: usize = 4_096;
 
@@ -89,7 +85,6 @@ const SECRET: &str = "ssh: --secret requires one bare secret DRN; `ssh --help` l
 
 type Refusal = Cow<'static, str>;
 
-/// Whether the argv asks for help before any `--`, and which page.
 pub(crate) fn help(argv: &[String]) -> Option<&'static str> {
     argv.iter()
         .take_while(|word| *word != "--")
@@ -121,8 +116,6 @@ fn bearer(secret: SecretDrn) -> SecretUseProposal {
     SecretUseProposal::HttpBearer { secret }
 }
 
-/// The bearer alone, or the logins a command brings; the broker adds the runner's bearer where
-/// none is named. A refusal holds every line to fix.
 fn secret_use(
     verb: Verb,
     secret: Option<SecretDrn>,
@@ -165,8 +158,6 @@ fn secret_use(
     }))
 }
 
-/// One `SLOT=DRN` or `SLOT=DRN@SITE`, its site not yet judged. The refusal text is fixed, so a
-/// malformed value is only `None`.
 fn precondition(value: &str) -> Option<VmPrecondition> {
     let (login, site) = match value.split_once('@') {
         Some((login, site)) => (login, Some(site.to_owned())),
@@ -184,7 +175,6 @@ fn precondition(value: &str) -> Option<VmPrecondition> {
     })
 }
 
-/// `https://` and a host, with or without a port. Whether the login is for it is the broker's say.
 fn is_site(site: &str) -> bool {
     let Some(authority) = site.strip_prefix("https://") else {
         return false;
@@ -198,7 +188,6 @@ fn is_site(site: &str) -> bool {
         && port.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// What an `ssh` line does; `Run` until a flag says otherwise.
 #[derive(Clone, Copy)]
 enum Verb {
     Run,
@@ -219,7 +208,6 @@ fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
     let mut words = argv.iter();
     let (mut verb, mut secret, mut timeout, mut vm, mut command) =
         (Verb::Run, None, None, None, None);
-    // Each `--precondition` value as typed.
     let mut logins = Vec::new();
     while let Some(word) = words.next() {
         let named = match word.as_str() {
@@ -282,7 +270,6 @@ fn ssh(argv: &[String], stdin_piped: bool) -> Result<Parsed, Refusal> {
     Ok((proposal, secret_use))
 }
 
-/// One end of a copy.
 enum End {
     Vm(VmName, String),
     Asset(String),
@@ -379,12 +366,10 @@ fn end(word: &str) -> Result<End, Refusal> {
     })
 }
 
-/// A destination that names a directory by its spelling: the home directory or `dir/`.
 fn is_directory(path: &str) -> bool {
     path.is_empty() || path == "." || path.ends_with('/')
 }
 
-/// A path's last name.
 pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
@@ -410,7 +395,6 @@ fn seconds(word: Option<&String>) -> Result<u32, Refusal> {
         .ok_or_else(|| format!("ssh: --timeout takes whole seconds, 1 to {MAX_SECONDS}\n").into())
 }
 
-/// Sets an option the first time and refuses a second.
 fn once<T>(slot: &mut Option<T>, value: T, refusal: &'static str) -> Result<(), Refusal> {
     match slot.replace(value) {
         None => Ok(()),

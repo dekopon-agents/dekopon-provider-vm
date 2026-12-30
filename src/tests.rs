@@ -4,7 +4,6 @@ use serde_json::Value;
 
 const SECRET: &str = "drn:secret:vm/token";
 
-/// `scp` arrives as `ssh` with the alias's word in front.
 fn run(line: &str, piped: bool) -> CommandRunOutcome {
     let words = shlex::split(line).unwrap();
     let argv: Vec<_> = match words[0].as_str() {
@@ -306,7 +305,6 @@ fn a_vm_starts_with_the_logins_that_are_named_each_for_its_site() {
             assert_eq!(secret_use, Some(expected), "{line}");
         }
     }
-    // After `--` it is the command's.
     assert_eq!(
         proposed("ssh qa -- run --precondition x").1["argv"],
         json!(["run", "--precondition", "x"])
@@ -358,7 +356,6 @@ fn a_refused_precondition_says_everything_to_fix() {
         "https://pr-12.site.example#hidden",
         "https://hidden@pr-12.site.example",
         "https://pr-12.site.example@https://pr-13.site.example",
-        // As `ssh --list` shows a family.
         "https://*.site.example",
         "https://pr-12.site.example ",
     ] {
@@ -418,7 +415,7 @@ fn the_flags_that_went_are_refused_with_the_usage() {
     }
 }
 
-/// An agent's prompt carries each page and cuts it at 2,048 bytes, the alias's own line included.
+// An agent's prompt carries each page and cuts it at 2,048 bytes, the alias's own line included.
 #[test]
 fn each_word_has_a_page_that_reaches_an_agent_whole() {
     let alias = "`scp` runs `ssh --scp`.\n\n";
@@ -451,11 +448,9 @@ fn each_word_has_a_page_that_reaches_an_agent_whole() {
     ] {
         assert!(command::SSH_HELP.contains(told), "{told}");
     }
-    // A login is in no file of the VM.
     assert!(!command::SSH_HELP.contains("/run/"));
     assert!(!command::SSH_HELP.contains("instructions"));
     assert!(command::SSH_HELP.contains("\n`ffmpeg` and `node` are in the VM too."));
-    // After `--` it is the command's.
     assert_eq!(
         proposed("ssh qa -- browse --help").1["argv"],
         json!(["browse", "--help"])

@@ -1,6 +1,3 @@
-//! The built component behind a real broker, set up from `examples/`, with a stub runner on
-//! loopback that answers as vm-runner's `openapi.yaml` and README say.
-
 use async_trait::async_trait;
 use dekopon_broker::{
     AgentCredentials, AuthenticatedContext, Broker, BrokerLimits, ConstraintCatalog, ConstraintSet,
@@ -42,16 +39,13 @@ pub type TestResult<T = ()> = Result<T, TestError>;
 
 pub const BUYER: &str = "drn:secret:site/buyer";
 pub const SELLER: &str = "drn:secret:site/seller";
-/// A login that expires a second after it is signed.
 pub const BRIEF: &str = "drn:secret:site/brief";
-/// A login the agent lists and the secret map binds, but no policy permits.
+// A login the agent lists and the secret map binds, but no policy permits.
 pub const UNGRANTED: &str = "drn:secret:site/admin";
 
-/// The token the test broker signs for a login, and for the one site it is good at.
 pub fn login_token(login: &str, site: Option<&str>) -> String {
     format!("signed-for-{login}-at-{}", site.unwrap_or("its-own-site"))
 }
-/// A profile the runner lists and the broker's policy lets nobody start.
 pub const FENCED: &str = "fenced";
 const EXAMPLE: &str = include_str!("../../examples/broker.yaml");
 const POLICIES: &str = include_str!("../../examples/policies.cedar");
@@ -141,11 +135,9 @@ fn context(caller: &str) -> TestResult<AuthenticatedContext> {
     )?)
 }
 
-/// One request the runner got.
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub method: String,
-    /// Path and query as they were on the wire.
     pub target: String,
     pub head: String,
     pub body: Vec<u8>,
@@ -165,7 +157,6 @@ pub struct Answer {
     headers: Vec<(&'static str, String)>,
     length: Option<usize>,
     body: Vec<u8>,
-    /// The connection closes with no answer, as when the runner is restarted.
     lost: bool,
 }
 
@@ -207,7 +198,6 @@ impl Answer {
             lost: false,
         }
     }
-    /// Says it has `length` bytes and sends what it has.
     pub fn claiming(mut self, length: usize) -> Self {
         self.length = Some(length);
         self
@@ -235,7 +225,6 @@ impl Answer {
     }
 }
 
-/// `{"outcome":"executed",…}` as the runner writes it.
 pub fn executed(exit_code: i32, stdout: &str, stderr: &str) -> Value {
     json!({"outcome":"executed","exitCode":exit_code,"stdout":stdout,"stderr":stderr,"truncated":false,"timedOut":false})
 }
@@ -308,12 +297,10 @@ impl Runner {
     }
 }
 
-/// What a call left behind.
 pub struct Ran {
     pub status: u8,
     pub stdout: String,
     pub stderr: String,
-    /// Content type and bytes.
     pub attached: Vec<(String, Vec<u8>)>,
 }
 
@@ -357,8 +344,6 @@ impl Lab {
         Ok(lab)
     }
 
-    /// A broker with the example's grants, limits, bindings and policy for the runner at
-    /// `authority`.
     pub async fn against(authority: &str, settings: Value, map: ExampleMap) -> TestResult<Self> {
         // Storage refuses a group-writable parent, including one created under umask 002.
         let root = tempfile::Builder::new()
@@ -368,7 +353,6 @@ impl Lab {
         let example: Value = serde_yaml_ng::from_str(EXAMPLE)?;
         let mut provider_settings = json!({"baseUrl": format!("http://{authority}/runner/")});
         merge(&mut provider_settings, &settings);
-        // As the example says for a deployment without a workspace.
         let workspace = settings["workspace"] != json!(false);
         let limits = &example["hostLimits"];
         let storage = if workspace {
@@ -527,7 +511,6 @@ impl Lab {
         })
     }
 
-    /// Puts a file in the conversation; the first is `chat-asset:1`.
     pub fn chat(mut self, content_type: &str, bytes: &[u8]) -> Self {
         self.chat.push((content_type.into(), bytes.to_vec()));
         self
@@ -547,7 +530,6 @@ impl Lab {
         self.run_with(line, None, None).await
     }
 
-    /// Runs a command line whose stdin stays open for `delay`.
     pub async fn run_slowly(&self, line: &str, delay: Duration) -> TestResult<Ran> {
         let (end, feeder) = UnixStream::pair()?;
         let (ran, ()) = tokio::try_join!(self.run_reading(line, Some(end.into()), None), async {
@@ -575,7 +557,6 @@ impl Lab {
         ran
     }
 
-    /// Runs one command line with quotes, as a shell would split it.
     async fn run_reading(
         &self,
         line: &str,
@@ -597,7 +578,6 @@ impl Lab {
         Ok(ran)
     }
 
-    /// One command word as the gateway carries it: a proposal, then its invocation.
     pub async fn call(
         &self,
         word: &str,
@@ -691,7 +671,6 @@ impl Lab {
             (InvocationOutcome::Succeeded, _) => 0,
             (_, Some(status)) => status.get(),
             (outcome, None) => {
-                // The broker's own refusal, not the provider's.
                 return ended(
                     1,
                     String::new(),
@@ -733,7 +712,6 @@ fn storage_limits(example: &Value) -> TestResult<StorageLimits> {
     Ok(serde_json::from_value(limits)?)
 }
 
-/// Lays `top` over `base`, field by field, as the broker lays a capability over its provider.
 fn merge(base: &mut Value, top: &Value) {
     match (base, top) {
         (Value::Object(base), Value::Object(top)) => {
@@ -750,7 +728,6 @@ fn merge(base: &mut Value, top: &Value) {
 pub enum ExampleMap {
     SecureFile,
     TokenRequest,
-    /// Other command tests also exercise multiple slots, expiry and forbidden profiles.
     WithTestLogins,
 }
 
@@ -825,7 +802,6 @@ impl ExampleMap {
             }
             for mut binding in serde_json::from_value::<Vec<Binding>>(entry["bindings"].clone())? {
                 assert_eq!(binding.allowed_hosts, [host]);
-                // The loopback runner serves under an ingress prefix.
                 for rule in &mut binding.allowed_paths {
                     let (HttpPathRule::Exact { path } | HttpPathRule::SegmentPrefix { path }) =
                         rule;

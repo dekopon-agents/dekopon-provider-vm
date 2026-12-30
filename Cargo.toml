@@ -50,9 +50,6 @@ opt-level = "z"
 panic = "abort"
 strip = "symbols"
 
-[lints.rust]
-missing_docs = "warn"
-
 [lints.rustdoc]
 broken_intra_doc_links = "deny"
 

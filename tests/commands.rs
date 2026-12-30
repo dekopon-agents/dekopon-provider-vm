@@ -1,6 +1,3 @@
-//! Every form of `ssh` and `scp` as an agent runs it: through the built component and a broker set
-//! up from `examples/`, which adds the login, to a stub of the runner.
-
 mod support;
 
 use dekopon_core::base64::{Engine as _, URL_SAFE_NO_PAD};
@@ -23,13 +20,12 @@ fn budget() -> serde_json::Result<Value> {
     serde_json::from_str(BUDGET)
 }
 
-/// A lab whose runner gives every request the same answer.
 async fn answering(status: u16, body: Value) -> TestResult<Lab> {
     Lab::new(move |_| Ok(Answer::json(status, body.clone()))).await
 }
 
-/// A lab whose runner gives the answer last put in the slot. Loading the component is the slow part
-/// of a test, so one that goes through many answers does it once.
+// Loading the component is the slow part of a test, so one that goes through many answers does it
+// once.
 async fn changing() -> TestResult<(Lab, Arc<Mutex<(u16, Value)>>)> {
     let slot = Arc::new(Mutex::new((500, Value::Null)));
     let answers = Arc::clone(&slot);
@@ -41,7 +37,6 @@ async fn changing() -> TestResult<(Lab, Arc<Mutex<(u16, Value)>>)> {
     Ok((lab, slot))
 }
 
-/// The runner's answer when a login is missing or did not sign the VM in.
 fn unmet(preconditions: Value) -> Value {
     json!({"outcome":"not_executed","reason":"precondition_failed","preconditions":preconditions})
 }
@@ -50,7 +45,6 @@ async fn serving(bytes: &'static [u8]) -> TestResult<Lab> {
     Lab::new(move |_| Ok(Answer::file(bytes))).await
 }
 
-/// `stderr` is without the newline that the SDK ends every failure's with.
 fn assert_ran(ran: &Ran, status: u8, stdout: &str, stderr: &str) {
     let stderr = format!("{stderr}{}", if status == 0 { "" } else { "\n" });
     assert_eq!(
@@ -163,7 +157,6 @@ If a rule refuses a start, that is final: this person or this chat isn't allowed
         assert!(seen.iter().all(|seen| !seen.head.contains("drn:")));
     }
 
-    // The clip is in the workspace: it goes back in from there, byte for byte.
     let ran = lab.run("scp ./checkout.mp4 qa/buyer:cart.csv").await?;
     assert_ran(&ran, 0, "copied ./checkout.mp4 to qa/buyer:cart.csv\n", "");
     assert_eq!(lab.seen.lock().unwrap()[7].body, clip);
@@ -213,7 +206,7 @@ async fn scp_help_and_the_vm_skill_show_how_to_send_an_attachment() -> TestResul
     Ok(())
 }
 
-/// Hanging up ends a command, so nothing is left for Dekopon's Stop to end.
+// Hanging up ends a command, so nothing is left for Dekopon's Stop to end.
 #[test]
 fn the_component_leaves_no_work_behind_to_report() -> TestResult {
     let component = std::fs::read(support::component()?).unwrap();
@@ -405,7 +398,6 @@ async fn what_did_not_run_says_why_in_the_runners_words() -> TestResult {
     Ok(())
 }
 
-/// The broker passes on 1 KiB, and a site can answer a login with a whole page.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sites_long_words_push_out_no_slot_and_no_advice() -> TestResult {
     let page = "<p>é sorry</p>\n".repeat(280);
@@ -464,7 +456,6 @@ async fn invalid_runner_fixture_json_reaches_the_caller_as_a_parse_error() -> Te
     Ok(())
 }
 
-/// A runner that is restarted drops its connections, and the command may have done its work by then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_answer_says_what_may_have_happened_and_only_then() -> TestResult {
     for answer in [Answer::lost as fn() -> Answer, || {
@@ -496,7 +487,6 @@ async fn a_lost_answer_says_what_may_have_happened_and_only_then() -> TestResult
         assert_eq!(lab.lines()?.len(), 4, "nothing is tried again");
     }
 
-    // Nothing listens there any more, so nothing can have run.
     let gone = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = gone.local_addr().unwrap().to_string();
     drop(gone);
@@ -554,7 +544,6 @@ async fn stdin_goes_to_the_command_and_too_much_of_it_starts_no_vm() -> TestResu
         .await?;
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert_eq!(lab.seen.lock().unwrap()[0].json()?["stdin"], "prix: 3 €\n");
-    // The command is 2 + 2 + 3 bytes of the 24,576.
     let most = vec![b'a'; 24_576 - 7];
     let ran = lab.run_with("ssh qa -- cat", Some(&most), None).await?;
     assert_eq!(ran.status, 0, "{}", ran.stderr);
@@ -610,7 +599,6 @@ This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
     Ok(())
 }
 
-/// The answers are the runner's own: its README, and its test of three profiles.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_listing_ends_with_the_vms_there_are_what_each_opens_and_its_logins() -> TestResult {
     const TODAY: &str = "\
@@ -620,7 +608,6 @@ You run 1 of 2 VMs.
 This machine's VMs, everyone's together, use 1152 of 2304 MiB; 1152 MiB is free.
 ";
     let (lab, slot) = changing().await?;
-    // No VM there is, and a runner from before `profiles`.
     for answer in [
         json!({"sessions": [], "budget": budget()?, "profiles": []}),
         json!({"sessions": [], "budget": budget()?}),
@@ -654,7 +641,6 @@ If a rule refuses a start, that is final: this person or this chat isn't allowed
     Ok(())
 }
 
-/// The runner lists every profile to everybody, so the broker's policy has the last word.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_listed_vm_that_policy_forbids_is_refused_by_the_broker_and_not_as_a_wrong_name()
 -> TestResult {
@@ -772,7 +758,6 @@ async fn a_name_with_a_space_or_a_sign_reaches_the_runner_whole() -> TestResult 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_file_attaches_as_what_it_is_with_its_bytes_unchanged() -> TestResult {
-    // Bytes that are neither text nor base64, with a zero and line ends of both kinds.
     const BYTES: &[u8] = b"PK\x03\x04\x00\xff\xfe\r\n\n%PDF-1.7\n\x80";
     let lab = serving(BYTES).await?;
     for (name, content_type) in [
@@ -1182,7 +1167,6 @@ async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bea
             ("persona", BUYER, Some("https://pr-12.site.example")),
             ("second_persona", SELLER, Some("https://pr-13.site.example")),
         ],
-        // With the runner's login named as well.
         &[("persona", BUYER, Some("https://pr-12.site.example"))],
     ];
     for (index, logins) in cases.iter().enumerate() {
@@ -1192,7 +1176,6 @@ async fn each_login_reaches_the_exec_request_for_its_site_beside_the_runners_bea
         }
         assert_ran(&lab.run(&line).await?, 0, "", "");
     }
-    // The stub has already refused any request without the runner's bearer.
     let seen = lab.seen.lock().unwrap();
     assert_eq!(seen.len(), cases.len());
     for (seen, logins) in seen.iter().zip(cases) {
@@ -1223,7 +1206,6 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() -> Test
         "{}",
         ran.stderr
     );
-    // stdin is read before the request goes, and this one is slower than the login lasts.
     let ran = lab
         .run_slowly(
             &starting_with(&[("persona", BRIEF, None)]),
@@ -1237,7 +1219,6 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() -> Test
         "{}",
         ran.stderr
     );
-    // The broker knows the login's family; `ssh` only knows what a site looks like.
     let ran = lab
         .run(&starting_with(&[(
             "persona",
@@ -1257,7 +1238,6 @@ async fn a_login_that_is_not_granted_or_expired_is_refused_by_its_slot() -> Test
     Ok(())
 }
 
-/// The gateway drops a call when a person presses Stop or a script is ended.
 #[tokio::test(flavor = "multi_thread")]
 async fn hanging_up_closes_the_connection_and_sends_nothing_more() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1277,7 +1257,6 @@ async fn hanging_up_closes_the_connection_and_sends_nothing_more() -> TestResult
             request.extend_from_slice(&chunk[..read]);
         }
         arrived.send(()).unwrap();
-        // `sleep 200` runs: nothing is answered, and the next thing here is the hang-up.
         assert_eq!(stream.read(&mut chunk).unwrap(), 0);
         let closed = Instant::now();
         listener.set_nonblocking(true).unwrap();
