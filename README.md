@@ -41,8 +41,17 @@ your own broker's config has the gateway's.
    date, or the broker asks Kubernetes for a token that lasts ten minutes; then its own service account
    needs [`bootstrap-rbac.yaml`](examples/bootstrap-rbac.yaml), which allows that and nothing else, and its token and the
    cluster's `ca.crt` mounted at `bootstrapRoot`.
-5. **[Install the plugin by its digest](https://dekopon-agents.github.io/providers/ship/#install),** with a `providerSet` in place of
-   the example's `providers`: the broker refuses both.
+5. **Pin the VM plugin.** Under **Container images** in the [latest VM release](https://github.com/dekopon-agents/dekopon-provider-vm/releases/latest),
+   copy the image reference. Drop the `:<version>` tag before `@`, keep the entire manifest digest and add
+   the line below alongside the other entries in your provider set's `providers` list.
+
+   ```yaml
+     - source: ghcr.io/dekopon-agents/provider-vm@sha256:<digest>
+   ```
+
+   [Sync your set](https://dekopon-agents.github.io/providers/ship/#install) with the VM source above.
+   The guide's example uses the GitHub plugin (`provider-gh`). In the example `broker.yaml`, replace
+   `providers` with `providerSet`.
 
 ## Sign a browser in to your site
 
